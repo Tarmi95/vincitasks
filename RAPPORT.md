@@ -1,13 +1,58 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) :
-Dépôt :
+Nom(s) : Tarmeekan Thurairajasingam — binôme : <!-- Suliman et Ulrich -->
+Dépôt : https://github.com/Tarmi95/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
-- Règles de protection choisies et justification :
-- Preuve du refus de push direct (capture) :
-- Durée du pipeline avant / après cache :
-- Difficultés rencontrées :
+
+### Règles de protection choisies et justification
+
+Ruleset appliqué à la branche par défaut (`main`), statut **Active**.
+
+| Règle | Réglage | Risque couvert |
+|---|---|---|
+| Restrict deletions | Activé | Empêche la suppression accidentelle ou malveillante de `main`, et donc la perte de tout l'historique de référence. |
+| Block force pushes | Activé | Interdit de réécrire l'historique partagé (`git push --force`), ce qui ferait disparaître des commits déjà validés. |
+| Require a pull request before merging | 1 approbation | Plus aucun code n'arrive sur `main` sans passer par une PR relue par une deuxième personne : c'est ce qui manquait lors des deux incidents de production. |
+| Dismiss stale pull request approvals | Activé | Une approbation ne vaut que pour le code relu : si un commit est poussé après l'approbation, il faut une nouvelle relecture. |
+| Require review from Code Owners | Activé | Les fichiers sensibles (dont `.github/workflows/`) doivent être validés par leurs responsables désignés dans `CODEOWNERS`. |
+| Require conversation resolution | Activé | Une remarque du relecteur ne peut pas être ignorée : toutes les discussions doivent être résolues avant la fusion. |
+| Bypass list | Vide | Personne, même l'administrateur du dépôt, ne peut contourner ces règles. |
+
+**Constat pendant la PR « priorité »** : deux personnes ont approuvé la PR, mais la fusion restait bloquée car elles avaient des droits en lecture seule (*Approved with read-only permissions*). GitHub ne compte que les approbations de personnes ayant l'accès en écriture ; il a fallu ajouter le binôme comme collaborateur. Cela évite qu'un inconnu puisse valider du code sur un dépôt public.
+
+### Preuve du refus de push direct (capture)
+
+Un commit poussé directement sur `main` est refusé par GitHub (`GH013: Repository rule violations`) :
+
+![Refus du push direct sur main](captures/refus-push.png)
+
+### Pull Request « priorité »
+
+Lien de la PR : <!-- https://github.com/Tarmi95/vincitasks/pulls -->
+
+- Commits : `feat: ajout du champ priorite` et `test: ajout des tests sur la priorite`
+- Tests ajoutés : priorité par défaut (`normale`), priorité `haute` acceptée, priorité invalide refusée (400)
+
+### Durée du pipeline avant / après cache
+
+<!-- À compléter au TP 1B / 1C -->
+- Durée totale du job (premier pipeline) :
+- Durée de `pip install` sans cache :
+- Durée de `pip install` avec cache, 1er passage :
+- Durée de `pip install` avec cache, 2e passage :
+
+### Analyse de l'échec volontaire (étape 9)
+
+<!-- À compléter au TP 1B -->
+
+### Difficultés rencontrées
+
+- **Authentification Git** : `Permission denied (publickey)` au premier push, car aucune clé SSH n'était déclarée sur GitHub. Résolu en générant une clé `ed25519` (`ssh-keygen`) et en ajoutant la clé publique dans GitHub.
+- **Python absent sous Windows** : la commande `python` renvoyait vers le Microsoft Store. Résolu en installant Python 3.12 avec `winget`.
+- **PowerShell** : `source .venv/bin/activate` et `&&` sont des syntaxes Bash ; sous PowerShell il faut `.venv\Scripts\Activate.ps1` et lancer les commandes une par une. L'exécution des scripts était bloquée : autorisée avec `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- **Approbations non prises en compte** : voir le constat ci-dessus (relecteurs sans accès en écriture).
+- **Fichiers de règles** : `CODEOWNERS` était absent et le modèle de PR avait perdu ses retours à la ligne ; tous deux ont été corrigés.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
