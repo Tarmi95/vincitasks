@@ -29,7 +29,7 @@ Un commit poussé directement sur `main` est refusé par GitHub (`GH013: Reposit
 
 ### Pull Request « priorité »
 
-Lien de la PR : (https://github.com/Tarmi95/vincitasks/pull/1)
+Lien de la PR : https://github.com/Tarmi95/vincitasks/pull/1
 
 - Commits : `feat: ajout du champ priorite` et `test: ajout des tests sur la priorite`
 - Tests ajoutés : priorité par défaut (`normale`), priorité `haute` acceptée, priorité invalide refusée (400)
@@ -75,6 +75,31 @@ Elle indique le fichier, le test et la cause : l'API renvoie `ok` alors que le t
 - **Plus le retour est rapide, moins l'erreur coûte cher.** Le développeur a encore le contexte en tête et corrige en quelques minutes, au lieu de devoir se replonger dans le code des heures plus tard.
 - **L'erreur est arrêtée avant `main` et avant la production.** Les deux incidents du mois dernier venaient justement de code jamais testé.
 - **Un pipeline lent est contourné.** S'il durait 30 minutes, les développeurs enchaîneraient sur autre chose, accumuleraient les changements ou chercheraient à passer outre les contrôles. Garder la CI rapide (cache, jobs en parallèle) fait partie de sa fiabilité.
+
+### Pipeline industrialisé (TP 1C)
+
+Le workflow `.github/workflows/ci.yml` contient :
+- **un job `Lint (ruff)`** qui vérifie le style du code ;
+- **un job `Tests`** qui dépend du lint (`needs: lint`) : inutile de lancer les tests si le code ne respecte déjà pas les règles de base ;
+- **une matrice Python 3.11 et 3.12** : les deux versions sont testées en parallèle, pour détecter une incompatibilité avant la mise en production ;
+- **l'archivage du rapport JUnit** (`actions/upload-artifact@v4`) avec `if: always()`, pour garder le rapport surtout quand les tests échouent ;
+- **des permissions minimales** (`contents: read`) : le pipeline peut lire le code mais pas le modifier, ce qui limite les dégâts en cas de dépendance ou d'action compromise ;
+- **le cache pip** (voir les mesures plus haut) ;
+- **un bloc `concurrency`** avec `cancel-in-progress: true` : quand un nouveau commit est poussé sur une branche, l'exécution précédente est annulée, ce qui évite de gaspiller des minutes de runner sur du code déjà obsolète ;
+- **le badge CI** en haut du README, qui affiche l'état du pipeline sur `main`.
+
+### Checks obligatoires et preuve du blocage (étape 12)
+
+Règles ajoutées au ruleset de `main` :
+
+| Règle | Réglage | Risque couvert |
+|---|---|---|
+| Require status checks to pass | `Lint (ruff)`, `Tests (Python 3.11)`, `Tests (Python 3.12)` | Impossible de fusionner du code qui ne passe pas le lint ou les tests, même avec une approbation. |
+| Require branches to be up to date before merging | Activé | La CI doit avoir tourné sur la branche à jour avec `main` : deux PR vertes séparément ne peuvent pas casser `main` une fois combinées. |
+
+Vérification : sur une PR où `test_health` a été volontairement cassé, la revue a été **approuvée** par un relecteur, mais les deux jobs de test marqués **Required** sont en échec et le bouton **Merge pull request** reste grisé. Le blocage vient donc uniquement du pipeline. La PR a ensuite été fermée sans fusion.
+
+![Fusion bloquée par les checks obligatoires en échec](captures/j1-etape12-merge-bloque-ci-rouge.png)
 
 ### Difficultés rencontrées
 
