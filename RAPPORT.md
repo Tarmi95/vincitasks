@@ -1,6 +1,6 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) : Tarmeekan Thurairajasingam — binôme : Suliman et Ulrich
+Nom(s) : Tarmeekan Thurairajasingam — binôme : <!-- Suliman et Ulrich -->
 Dépôt : https://github.com/Tarmi95/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
@@ -25,7 +25,7 @@ Ruleset appliqué à la branche par défaut (`main`), statut **Active**.
 
 Un commit poussé directement sur `main` est refusé par GitHub (`GH013: Repository rule violations`) :
 
-![Refus du push direct sur main](captures/refus.png)
+![Refus du push direct sur main](captures/refus-push.png)
 
 ### Pull Request « priorité »
 
