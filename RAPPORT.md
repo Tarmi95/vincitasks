@@ -38,8 +38,22 @@ Lien de la PR : (https://github.com/Tarmi95/vincitasks/pull/1)
 
 - Durée totale du job (premier pipeline, étape 8) : **7 s**
 - Durée de `pip install` sans cache : **2 s**
-- Durée de `pip install` avec cache, 1er passage :
-- Durée de `pip install` avec cache, 2e passage :
+- Durée de `pip install` avec cache, 1er passage : **3 s** (job `Tests (Python 3.12)` : 10 s)
+- Durée de `pip install` avec cache, 2e passage (*Re-run all jobs*) : **3 s** (job : 10 s)
+
+| Exécution | `setup-python` | `pip install` | Job complet |
+|---|---|---|---|
+| Sans cache (TP 1B) | 0 s | 2 s | 7 s |
+| Avec cache, 1er passage | 1 s | 3 s | 10 s |
+| Avec cache, 2e passage | 2 s | 3 s | 10 s |
+
+**Analyse** : le cache n'apporte pas de gain mesurable sur ce projet, et c'est explicable.
+- **Le 1er passage ne peut pas être plus rapide** : le cache est vide, il est rempli à la fin du job (étape *Post Run actions/setup-python*). Seul le 2e passage peut en profiter.
+- **Le cache pip ne garde que les paquets téléchargés** (dossier `~/.cache/pip`), pas les paquets installés. Au 2e passage, pip évite le téléchargement depuis PyPI mais doit toujours installer chaque paquet.
+- **Les dépendances sont peu nombreuses et légères** (Flask, PyYAML, pytest, ruff…) et les runners GitHub téléchargent très vite : il n'y a presque rien à gagner. La restauration du cache a même son propre coût (`setup-python` passe de 0-1 s à 2 s).
+- Les écarts de 1 s sont dans la marge de variation normale d'un runner partagé : il faudrait plusieurs exécutions pour une mesure fiable.
+
+Le cache devient vraiment utile sur un projet aux dépendances lourdes (par exemple numpy, pandas, torch) où le téléchargement prend des dizaines de secondes ou des minutes, multiplié par chaque job de la matrice et chaque push. Il reste donc une bonne pratique à mettre en place dès le départ, même si le gain est nul ici.
 
 ### Analyse de l'échec volontaire (étape 9)
 
