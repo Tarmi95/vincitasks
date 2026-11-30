@@ -1,6 +1,6 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) : Tarmeekan Thurairajasingam — binôme : <!-- Suliman et Ulrich -->
+Nom(s) : Tarmeekan Thurairajasingam — binôme : Suliman et Ulrich
 Dépôt : https://github.com/Tarmi95/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
@@ -25,26 +25,42 @@ Ruleset appliqué à la branche par défaut (`main`), statut **Active**.
 
 Un commit poussé directement sur `main` est refusé par GitHub (`GH013: Repository rule violations`) :
 
-![Refus du push direct sur main](captures/refus-push.png)
+![Refus du push direct sur main](captures/j1-etape4-refus-push-direct-main.png)
 
 ### Pull Request « priorité »
 
-Lien de la PR : <!-- https://github.com/Tarmi95/vincitasks/pulls -->
+Lien de la PR : (https://github.com/Tarmi95/vincitasks/pull/1)
 
 - Commits : `feat: ajout du champ priorite` et `test: ajout des tests sur la priorite`
 - Tests ajoutés : priorité par défaut (`normale`), priorité `haute` acceptée, priorité invalide refusée (400)
 
 ### Durée du pipeline avant / après cache
 
-<!-- À compléter au TP 1B / 1C -->
-- Durée totale du job (premier pipeline) :
-- Durée de `pip install` sans cache :
+- Durée totale du job (premier pipeline, étape 8) : **7 s**
+- Durée de `pip install` sans cache : **2 s**
 - Durée de `pip install` avec cache, 1er passage :
 - Durée de `pip install` avec cache, 2e passage :
 
 ### Analyse de l'échec volontaire (étape 9)
 
-<!-- À compléter au TP 1B -->
+`test_health` a été modifié pour attendre `"status" == "ko"`, puis poussé sur la branche `ci/premier-pipeline`. La PR a affiché une croix rouge et le job `test` a échoué en 8 s.
+
+La ligne des logs qui donne la cause :
+
+```
+FAILED tests/test_tasks.py::test_health - AssertionError: assert 'ok' == 'ko'
+```
+
+Elle indique le fichier, le test et la cause : l'API renvoie `ok` alors que le test attend `ko`. L'étape se termine par `exit code 1`, ce qui fait échouer le job. La modification a ensuite été annulée avec `git revert HEAD` (nouveau commit d'annulation, sans réécrire l'historique) et le pipeline est repassé au vert.
+
+![Échec du test dans les logs GitHub Actions](captures/j1-etape9-echec-test-health-logs.png)
+
+**Combien de temps entre le push et la détection de l'échec ?** Environ 20 secondes : 8 s d'exécution du job, plus le temps de démarrage du runner.
+
+**Pourquoi cette durée est-elle importante pour l'équipe ?**
+- **Plus le retour est rapide, moins l'erreur coûte cher.** Le développeur a encore le contexte en tête et corrige en quelques minutes, au lieu de devoir se replonger dans le code des heures plus tard.
+- **L'erreur est arrêtée avant `main` et avant la production.** Les deux incidents du mois dernier venaient justement de code jamais testé.
+- **Un pipeline lent est contourné.** S'il durait 30 minutes, les développeurs enchaîneraient sur autre chose, accumuleraient les changements ou chercheraient à passer outre les contrôles. Garder la CI rapide (cache, jobs en parallèle) fait partie de sa fiabilité.
 
 ### Difficultés rencontrées
 
