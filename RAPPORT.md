@@ -29,7 +29,7 @@ Un commit poussé directement sur `main` est refusé par GitHub (`GH013: Reposit
 
 ### Pull Request « priorité »
 
-Lien de la PR : https://github.com/Tarmi95/vincitasks/pull/1
+Lien de la PR : https://github.com/Tarmi95/vincitasks/pull/2
 
 - Commits : `feat: ajout du champ priorite` et `test: ajout des tests sur la priorite`
 - Tests ajoutés : priorité par défaut (`normale`), priorité `haute` acceptée, priorité invalide refusée (400)
