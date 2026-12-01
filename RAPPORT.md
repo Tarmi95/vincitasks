@@ -137,6 +137,24 @@ Test local : `/health` renvoie `{"status":"ok","version":"0.0.1-local"}` et `doc
 
 L'image slim est environ **8 fois plus petite** : téléchargement et déploiement plus rapides, et surtout moins de logiciels embarqués, donc une **surface d'attaque réduite** (moins de paquets pouvant contenir des vulnérabilités).
 
+### Publication de l'image et première version (étapes 3 et 4)
+
+Le workflow `.github/workflows/cd.yml` se déclenche sur chaque push dans `main` et sur les tags `v*.*.*`. Le job `image` n'a que les permissions `contents: read` et `packages: write`. Il installe Buildx, se connecte à `ghcr.io` avec le jeton automatique `GITHUB_TOKEN` (aucun secret en clair), calcule les tags avec `docker/metadata-action` (`type=sha` et `type=semver`), puis construit et pousse l'image avec `APP_VERSION` en argument de build. Le cache de build est stocké dans GitHub Actions (`cache-from: type=gha`, `cache-to: type=gha,mode=max`).
+
+Version **v1.0.0** publiée avec `git tag -a v1.0.0` : l'image porte les tags `1.0.0`, `sha-dee0c40` et `latest`.
+
+**Digest de l'image 1.0.0** :
+
+```
+sha256:59c4f54c04a0a35c8606389de8be2bfb0975c63ecb60b3098c4af378a2ca189a
+```
+
+**Tag ou digest ?** Un tag (`1.0.0`, `latest`, `sha-dee0c40`) est une étiquette lisible qui peut être déplacée vers une autre image, alors qu'un digest est l'empreinte SHA-256 du contenu de l'image : il est immuable et change dès qu'un seul octet change. Déployer par digest garantit donc de déployer exactement l'image qui a été construite et testée.
+
+Exemple observé : le tag `sha-dee0c40` désignait d'abord l'image construite lors de la fusion ; après le tag `v1.0.0` posé sur le même commit, l'image a été reconstruite avec `APP_VERSION=1.0.0` (nouveau digest) et le tag `sha-dee0c40` s'est déplacé vers elle.
+
+Chaque version publiée contient aussi deux éléments sans tag : l'image `linux/amd64` elle-même et une attestation de provenance générée par Buildx (preuve de l'origine de l'image).
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
