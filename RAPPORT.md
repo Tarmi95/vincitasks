@@ -494,6 +494,34 @@ Le workflow déclare `permissions: {}` : il n'utilise pas du tout `GITHUB_TOKEN`
 
 > **Arbitrage** : on gagne une version calculée automatiquement et un changelog toujours à jour, mais on ajoute un secret à gérer (rotation, expiration). En entreprise, on préférerait une **GitHub App** dédiée, dont les jetons sont temporaires, plutôt qu'un jeton personnel lié à un compte.
 
+**Résultat obtenu** :
+
+| Étape | Ce qui s'est passé | Preuve |
+|---|---|---|
+| 1. Fusion de la PR #12 (`feat: bonus docker-compose et manifestes kubernetes`) | Release Please #1 s'exécute sur `main` | Liste des exécutions |
+| 2. Calcul de la version | `feat:` → incrément **mineur** : `1.1.0` → **`1.2.0`** | PR #13 et manifeste |
+| 3. PR de release #13 « chore(main): release 1.2.0 » | `CHANGELOG.md` créé, `.release-please-manifest.json` passé à `1.2.0`. **La CI a tourné sur la PR (3/3 checks)** : le jeton dédié fonctionne. La PR a dû être **approuvée par le binôme** (*Review required*) | PR #13 |
+| 4. Fusion de la PR #13 | Release Please #2 crée le tag **`v1.2.0`** sur le commit `9928636` et la release GitHub avec le changelog | Logs et page Releases |
+| 5. Le tag `v1.2.0` déclenche `cd.yml` (CD #9) | Image `1.2.0` → recette → **approbation** → production → job `release`, qui constate que la release existe déjà et ne fait rien. **Le tag créé par le jeton dédié a bien déclenché le déploiement** | CD #9 |
+
+![Exécutions de Release Please](captures/j2-bonus-release-please-runs.png)
+
+![PR de release ouverte par release-please, CI 3/3](captures/j2-bonus-release-please-pr.png)
+
+![CHANGELOG et manifeste générés](captures/j2-bonus-release-please-changelog.png)
+
+![Logs : création de la release v1.2.0](captures/j2-bonus-release-please-logs.png)
+
+![Release v1.2.0 publiée automatiquement](captures/j2-bonus-release-v1.2.0.png)
+
+![CD déclenché par le tag v1.2.0](captures/j2-bonus-cd-v1.2.0.png)
+
+La durée totale du CD #9 (31 min) correspond surtout à l'**attente de l'approbation** : les jobs eux-mêmes ont pris 30 s (image), 9 s (recette), 13 s (production) et 8 s (release).
+
+Le même commit a aussi lancé un CD sur `main` (déclenché par la fusion de la PR #13). Il déployait le même code sans numéro de version : il a été **annulé**, car il faisait doublon avec le CD du tag et bloquait la file d'attente de `main`.
+
+La version a été **calculée** à partir des commits et non choisie à la main : la justification semver demandée à l'étape 8 devient automatique et vérifiable dans le `CHANGELOG.md`.
+
 ### Difficultés rencontrées (Jour 2)
 
 | Problème | Cause | Solution |
@@ -502,6 +530,8 @@ Le workflow déclare `permissions: {}` : il n'utilise pas du tout `GITHUB_TOKEN`
 | `port is already allocated` sur le port 8000 | Des conteneurs d'un autre projet utilisaient déjà le port | Les arrêter avec `docker stop` (sans les supprimer) |
 | `curl` ne fonctionne pas comme prévu dans PowerShell | `curl` est un alias de `Invoke-WebRequest` | Utiliser `curl.exe` |
 | La production s'est déployée sans approbation | *Required reviewers* non coché, contournement admin autorisé | Corriger l'environnement `production`, relancer le pipeline |
+| Un CD restait bloqué : *« waiting for CD #4 to complete »* | Le bloc `concurrency` n'autorise qu'un déploiement à la fois par branche ; un ancien CD attendait une approbation jamais donnée | Annuler l'ancienne exécution devenue inutile. Leçon : un déploiement en attente bloque tous les suivants, il faut approuver ou rejeter rapidement |
+| Pas de release après la fusion du bonus | release-please ne crée pas la version directement : il ouvre une **PR de release** qu'il faut fusionner | Fusionner la PR #13 « chore(main): release 1.2.0 » après revue |
 
 ### Ce que j'ai retenu
 
