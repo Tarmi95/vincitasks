@@ -155,6 +155,43 @@ Exemple observé : le tag `sha-dee0c40` désignait d'abord l'image construite lo
 
 Chaque version publiée contient aussi deux éléments sans tag : l'image `linux/amd64` elle-même et une attestation de provenance générée par Buildx (preuve de l'origine de l'image).
 
+### Déploiement continu en recette et en production (étapes 5 à 7)
+
+| Environnement | Règles de protection | Pourquoi |
+|---|---|---|
+| `recette` | Aucune ; déploiement autorisé depuis `main` et les tags `v*` | La recette doit recevoir chaque version automatiquement pour être testée au plus tôt. |
+| `production` | Required reviewers (binôme), Prevent self-review, pas de contournement par les administrateurs ; `main` et tags `v*` uniquement | Une personne autre que l'auteur doit valider la mise en production : c'est de la **livraison continue** (décision humaine), pas du déploiement continu. |
+
+Le job `image` expose deux sorties : la version et la **référence immuable** de l'image (`ghcr.io/tarmi95/vincitasks@sha256:...`). Les jobs `deploy-recette` puis `deploy-production` (permissions `contents: read` et `packages: read` uniquement) se connectent à GHCR, déploient **par digest** avec `scripts/deploy.sh`, puis lancent `scripts/smoke-test.sh`, qui vérifie que `/health` répond avec **la version attendue**. Le fichier `.gitattributes` force les fins de ligne LF des scripts, sinon ils échoueraient sur le runner Linux.
+
+**Constat** : au premier passage, la production s'est déployée sans attendre, car la règle *Required reviewers* n'était pas cochée et les administrateurs pouvaient contourner les règles. Après correction de l'environnement, le pipeline s'arrête bien avant la production :
+
+![Attente d'approbation avant la production](captures/j2-etape7-attente-approbation.png)
+
+Après approbation par le binôme, la production est déployée par digest et le résumé est écrit dans la page de l'exécution :
+
+![Résumé du déploiement en production](captures/j2-etape7-resume-deploiement.png)
+
+### Release versionnée (étape 8)
+
+Le job `release` ne s'exécute que sur les tags (`if: startsWith(github.ref, 'refs/tags/v')`), après la production, avec la seule permission `contents: write`. Il crée la release GitHub avec des notes générées automatiquement à partir des PR fusionnées.
+
+**Pourquoi v1.1.0 est un incrément mineur** : selon le versionnement sémantique `MAJEUR.MINEUR.CORRECTIF`, on augmente le numéro **mineur** quand on ajoute une fonctionnalité **compatible avec l'existant**. Le champ `priority` est une nouveauté optionnelle avec une valeur par défaut (`normale`) : les clients qui ne l'envoient pas continuent de fonctionner, et les routes existantes ne changent pas. Ce n'est donc pas une version **majeure** (aucun changement cassant) ni un **correctif** (ce n'est pas une correction de bug). Remarque : dans notre dépôt, le champ priorité avait déjà été fusionné avant le tag v1.0.0 ; les ajouts depuis 1.0.0 (déploiement continu, release, retour arrière) sont eux aussi des nouveautés compatibles, ce qui justifie également un incrément mineur.
+
+### Retour arrière (étapes 9 et 10)
+
+Le workflow `.github/workflows/rollback.yml` se lance à la main (`workflow_dispatch`) avec une entrée obligatoire `version`. Il s'exécute dans l'environnement `production` (donc **avec approbation**), vérifie le format de la version, tire l'image `ghcr.io/tarmi95/vincitasks:<version>` (échec explicite si elle n'existe pas), la déploie et lance le test de fumée avec cette version.
+
+**Exercice d'incident** : la 1.1.0 est déclarée défectueuse, retour à la 1.0.0.
+
+| Étape | Heure |
+|---|---|
+| Décision de revenir à la 1.0.0 | **À compléter** |
+| Test de fumée réussi | **À compléter** |
+| **Temps de restauration (MTTR)** | **À compléter** |
+
+**Deux idées pour réduire ce temps** : **À compléter après l'exercice**
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
