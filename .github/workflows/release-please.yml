@@ -1,0 +1,26 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+# Le job n'utilise pas GITHUB_TOKEN : il agit avec un jeton dédié stocké en secret
+permissions: {}
+
+jobs:
+  release-please:
+    name: Préparer la prochaine version
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # Lit les commits conventionnels depuis la dernière version :
+      #   feat: -> version mineure, fix: -> correctif, feat!: -> majeure
+      # puis ouvre ou met à jour la PR de release (CHANGELOG + numéro de version).
+      # Quand cette PR est fusionnée, il crée le tag vX.Y.Z et la release GitHub.
+      - uses: googleapis/release-please-action@v4
+        with:
+          # Jeton dédié (et non GITHUB_TOKEN) : sinon la PR ne déclencherait pas la CI
+          # et le tag ne déclencherait pas cd.yml
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
