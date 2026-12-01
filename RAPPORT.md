@@ -111,6 +111,32 @@ Vérification : sur une PR où `test_health` a été volontairement cassé, la r
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### Image Docker (étapes 1 et 2)
+
+Le `Dockerfile` respecte les exigences :
+- **multi-stage** : l'étape `build` installe les dépendances dans `/install`, l'image finale ne copie que ce dossier (pas d'outils ni de fichiers temporaires d'installation) ;
+- image de base **`python:3.12-slim`** ;
+- utilisateur **non root** (UID 10001) : si l'application était compromise, l'attaquant n'aurait pas les droits administrateur dans le conteneur ;
+- serveur de production **gunicorn** sur le port 8000 ;
+- argument de build **`APP_VERSION`** recopié en variable d'environnement, affiché par `/health` ;
+- base SQLite dans **`/tmp`** (seul dossier accessible en écriture à l'utilisateur non root) ;
+- **`HEALTHCHECK`** sur `/health` (en Python, car l'image slim ne contient pas `curl`).
+
+`requirements.txt` est copié et installé **avant** le code : tant que les dépendances ne changent pas, Docker réutilise la couche `pip install` depuis son cache.
+
+Le `.dockerignore` exclut `.git`, `.github`, `.venv`, `tests`, `*.db`, les caches et la documentation : contexte de build plus léger et aucun fichier inutile ou sensible dans l'image.
+
+Test local : `/health` renvoie `{"status":"ok","version":"0.0.1-local"}` et `docker exec vt id` affiche `uid=10001(vincitasks)`.
+
+**Comparaison des tailles :**
+
+| Image de base | Taille sur disque | Taille compressée (téléchargée) |
+|---|---|---|
+| `python:3.12-slim` (multi-stage) | **196 Mo** | **47,3 Mo** |
+| `python:3.12` (image complète) | 1,62 Go | 416 Mo |
+
+L'image slim est environ **8 fois plus petite** : téléchargement et déploiement plus rapides, et surtout moins de logiciels embarqués, donc une **surface d'attaque réduite** (moins de paquets pouvant contenir des vulnérabilités).
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
