@@ -368,6 +368,132 @@ Le workflow déclare `permissions: {}` au niveau global : **aucun droit par déf
 
 **Aucun secret en clair** : l'authentification à GHCR et la création de la release utilisent le jeton temporaire `secrets.GITHUB_TOKEN`, généré par GitHub pour chaque exécution et expiré à la fin du job.
 
+### Bonus
+
+#### Bonus 1 · `docker-compose.yml` : lancer VinciTasks en une commande
+
+Toutes les options de `docker build` et `docker run` sont écrites une fois dans un fichier, au lieu d'être retapées à chaque lancement :
+
+| Dans `docker-compose.yml` | Équivalent en ligne de commande |
+|---|---|
+| `build: context: .` + `args: APP_VERSION: 0.0.0-compose` | `docker build --build-arg APP_VERSION=0.0.0-compose .` |
+| `ports: "8000:8000"` | `docker run -p 8000:8000` |
+| `container_name: vincitasks` | `docker run --name vincitasks` |
+| `restart: unless-stopped` | Redémarrage automatique, sauf arrêt volontaire |
+
+```
+docker compose up -d --build     # construit l'image et lance le conteneur
+docker compose ps                # état : Up (healthy) grâce au HEALTHCHECK du Dockerfile
+curl.exe http://localhost:8000/health   →  {"status":"ok","version":"0.0.0-compose"}
+docker compose down              # arrête et supprime le conteneur du projet
+```
+
+![VinciTasks lancé avec docker compose](captures/j2-bonus-compose.png)
+
+Intérêt : n'importe quel développeur lance l'application **de la même façon**, avec une seule commande, sans connaître les options. Le statut `healthy` confirme que le `HEALTHCHECK` du Dockerfile fonctionne.
+
+#### Bonus 2 · Kubernetes : Deployment + Service avec RollingUpdate et readinessProbe
+
+Fichiers : `k8s/deployment.yaml` et `k8s/service.yaml`, testés sur le cluster Kubernetes local de Docker Desktop, avec **l'image publiée par notre pipeline** (`ghcr.io/tarmi95/vincitasks:1.1.0`).
+
+| Élément du manifeste | Choix | Pourquoi |
+|---|---|---|
+| `replicas` | 2 | Deux copies de l'application : si une tombe, l'autre répond |
+| `strategy: RollingUpdate` | `maxUnavailable: 0`, `maxSurge: 1` | Pendant une mise à jour, un nouveau pod est créé et doit être **prêt** avant qu'un ancien soit supprimé : il y a toujours 2 pods prêts, donc **aucune coupure** |
+| `readinessProbe` | `GET /health` toutes les 5 s | Un pod ne reçoit du trafic **que** quand `/health` répond : c'est notre test de fumée, mais automatique et permanent |
+| `livenessProbe` | `GET /health` toutes les 10 s | Si l'application ne répond plus, Kubernetes **redémarre** le conteneur tout seul |
+| `securityContext` | `runAsNonRoot`, `runAsUser: 10001`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities: drop ALL` | Mêmes principes que le Dockerfile, en plus strict : système de fichiers en lecture seule (sauf `/tmp`, monté en `emptyDir` pour la base SQLite) et aucun privilège |
+| `resources` | requests 50m CPU / 64 Mi, limits 250m / 128 Mi | Une application qui déraille ne peut pas monopoliser la machine |
+| `Service` (ClusterIP) | port 80 → 8000 | Une adresse stable qui répartit le trafic entre les pods, qui eux changent à chaque mise à jour |
+
+**Déploiement** : au démarrage, les pods passent de `READY 0/1` à `1/1` en quelques secondes. On voit la `readinessProbe` attendre que `/health` réponde avant de déclarer le pod prêt.
+
+```
+kubectl apply -f k8s/
+kubectl get pods                 # 0/1 puis 1/1 Running
+kubectl port-forward service/vincitasks 8080:80
+curl.exe http://localhost:8080/health   →  {"status":"ok","version":"1.1.0"}
+```
+
+![Pods Kubernetes prêts](captures/j2-bonus-k8s-pods.png)
+
+**Retour arrière sans coupure** : passage de la 1.1.0 à la 1.0.0 avec une seule commande, les pods sont remplacés **un par un** :
+
+```
+kubectl set image deployment/vincitasks vincitasks=ghcr.io/tarmi95/vincitasks:1.0.0
+kubectl rollout status deployment/vincitasks
+kubectl rollout undo deployment/vincitasks     # revenir à la version précédente
+```
+
+![Mise à jour progressive des pods](captures/j2-bonus-k8s-rollout.png)
+
+![Version 1.0.0 après la mise à jour](captures/j2-bonus-k8s-rollout-curl.png)
+
+> **Observation** : juste après la mise à jour, deux appels `curl` ont échoué avant de renvoyer `1.0.0`. Ce n'est pas une coupure de l'application : `kubectl port-forward` est relié à **un seul pod précis**, celui que la mise à jour a supprimé. Le Service, lui, a toujours eu au moins un pod prêt (`maxUnavailable: 0`). Avec un vrai accès par le Service (Ingress ou LoadBalancer), le trafic serait passé sans interruption.
+
+**Comparaison avec notre retour arrière GitHub Actions** :
+
+| | `rollback.yml` (TP) | Kubernetes |
+|---|---|---|
+| Déclenchement | Workflow manuel + approbation | `kubectl rollout undo` (ou automatique) |
+| Coupure pendant le changement | Oui : l'ancien conteneur est supprimé avant le lancement du nouveau | **Non** : remplacement progressif, trafic seulement vers les pods prêts |
+| Vérification | Test de fumée à la fin | `readinessProbe` en continu sur chaque pod |
+| Auto-réparation | Non | Oui (`livenessProbe`, redémarrage automatique) |
+
+> **Limite identifiée** : avec 2 réplicas, chaque pod a **sa propre base SQLite** dans `/tmp`. Une tâche créée via un pod n'est pas visible depuis l'autre, et les données sont perdues au redémarrage. En production, il faudrait une base partagée (PostgreSQL par exemple) : une application à plusieurs réplicas doit être **sans état**.
+
+#### Bonus 3 · release-please : la version calculée à partir des commits
+
+**Ce que fait l'outil** : release-please remplace le `git tag` manuel. À chaque push sur `main`, il lit les **commits conventionnels** depuis la dernière version et calcule la suivante :
+
+| Type de commit | Exemple | Incrément |
+|---|---|---|
+| `fix:` | `fix: refuse un titre vide` | CORRECTIF (`1.1.0` → `1.1.1`) |
+| `feat:` | `feat: bonus docker-compose et manifestes kubernetes` | MINEUR (`1.1.0` → `1.2.0`) |
+| `feat!:` ou `BREAKING CHANGE:` | changement incompatible | MAJEUR (`1.1.0` → `2.0.0`) |
+| `docs:`, `ci:`, `chore:`, `test:` | | aucun (n'apparaît pas seul dans une version) |
+
+Il ouvre une **PR de release** qui met à jour le `CHANGELOG.md` et le numéro de version. Quand cette PR est fusionnée (après revue et CI, comme toute PR), il crée le tag `vX.Y.Z` et la release GitHub. Le tag déclenche ensuite notre `cd.yml` : image, recette, approbation, production.
+
+```mermaid
+flowchart LR
+    A["Commits feat: / fix:<br/>fusionnés dans main"] --> B["release-please<br/>calcule la version"]
+    B --> C["PR de release<br/>CHANGELOG + version"]
+    C --> D{"Revue + CI<br/>obligatoires"}
+    D -->|Merge| E["Tag vX.Y.Z<br/>+ release GitHub"]
+    E --> F["cd.yml : image,<br/>recette, production"]
+```
+
+**Fichiers ajoutés** :
+
+| Fichier | Rôle |
+|---|---|
+| `.github/workflows/release-please.yml` | Lance release-please à chaque push sur `main` |
+| `release-please-config.json` | Type de projet `simple` (version dans `version.txt`, historique dans `CHANGELOG.md`), tags au format `vX.Y.Z` |
+| `.release-please-manifest.json` | Point de départ : la dernière version publiée, `1.1.0` |
+
+**La difficulté : le jeton `GITHUB_TOKEN`**. GitHub ne déclenche **aucun autre workflow** pour ce qui est créé avec le jeton automatique, afin d'éviter les boucles infinies. Avec lui :
+
+| Problème | Conséquence |
+|---|---|
+| La PR de release ne lancerait pas `ci.yml` | Les **checks obligatoires** du ruleset ne passeraient jamais : PR bloquée |
+| Le tag `vX.Y.Z` ne lancerait pas `cd.yml` | Pas d'image, pas de déploiement de la nouvelle version |
+
+**Solution retenue** : un **jeton à accès précis** (*fine-grained personal access token*), stocké dans le secret `RELEASE_PLEASE_TOKEN`, avec le minimum de droits :
+
+| Réglage du jeton | Valeur | Pourquoi |
+|---|---|---|
+| Dépôts accessibles | **Uniquement** `vincitasks` | S'il fuit, il ne donne accès à aucun autre dépôt |
+| Permissions | `Contents: Read and write`, `Pull requests: Read and write` | Juste ce qu'il faut pour pousser la branche de release, ouvrir la PR et créer le tag |
+| Expiration | Courte (7 jours pour le TP) | Limite la durée d'exposition en cas de fuite |
+| Stockage | Secret GitHub Actions, jamais dans le code | Aucun secret en clair |
+
+Le workflow déclare `permissions: {}` : il n'utilise pas du tout `GITHUB_TOKEN`. La PR de release reste soumise aux **mêmes règles** que les autres (revue du binôme, CI verte) : release-please propose, un humain valide.
+
+**Adaptation de `cd.yml`** : release-please crée lui-même la release GitHub. Le job `release` vérifie donc d'abord si elle existe (`gh release view`) et ne la crée que si besoin, ce qui garde aussi compatible un tag posé à la main.
+
+> **Arbitrage** : on gagne une version calculée automatiquement et un changelog toujours à jour, mais on ajoute un secret à gérer (rotation, expiration). En entreprise, on préférerait une **GitHub App** dédiée, dont les jetons sont temporaires, plutôt qu'un jeton personnel lié à un compte.
+
 ### Difficultés rencontrées (Jour 2)
 
 | Problème | Cause | Solution |
