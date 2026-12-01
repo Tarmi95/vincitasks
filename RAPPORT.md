@@ -276,6 +276,19 @@ Avec cette approbation, notre chaîne relève de la **livraison continue** : tou
 
 Le test de fumée ne se contente pas de vérifier que « ça répond » : il vérifie que **c'est bien la nouvelle version** qui répond. Un déploiement qui aurait laissé tourner l'ancienne image serait donc détecté.
 
+**Amélioration des logs du test de fumée** : le script fourni n'affichait rien en cas de succès. Le seul message visible dans les logs était l'erreur du premier essai (`curl: (56) Recv failure: Connection reset by peer`), qui ne vient pas d'un échec : le conteneur vient d'être lancé et gunicorn démarre encore, alors la boucle attend 2 s et réessaie. Pour rendre les logs compréhensibles, le script affiche maintenant chaque essai et le résultat, sans changer son comportement (mêmes 20 essais, mêmes codes de sortie) :
+
+```
+Essai 1/20 : l'application ne répond pas encore, nouvel essai dans 2 s
+Test de fumée OK (essai 2) : {"status":"ok","version":"1.2.0"}
+```
+
+| Avant | Après |
+|---|---|
+| Succès silencieux : seule l'erreur `curl` du premier essai apparaissait, ce qui ressemblait à un échec | Chaque essai est annoncé, et le succès affiche la réponse complète de `/health` avec la version vérifiée |
+| Erreur `curl` brute à chaque tentative | Message clair (`2>/dev/null` masque l'erreur technique attendue pendant le démarrage) |
+
+
 #### Étape 7 · Le processus complet
 
 Après la fusion, l'image est construite, la recette est déployée automatiquement, puis le pipeline **s'arrête** avant la production :
