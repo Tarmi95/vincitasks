@@ -111,37 +111,119 @@ Vérification : sur une PR où `test_health` a été volontairement cassé, la r
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
-### Image Docker (étapes 1 et 2)
+> **Objectif du jour** : chaque fusion dans `main` doit produire une **image Docker versionnée**, déployée **automatiquement en recette**, puis **en production après approbation**, avec une **procédure de retour arrière** testée.
+>
+> Il n'y a pas de vrai serveur : les déploiements lancent le conteneur sur le runner GitHub puis exécutent un test de fumée. Les mécanismes (environnements, approbation, traçabilité, retour arrière) sont ceux d'un contexte réel ; seule la cible change.
 
-Le `Dockerfile` respecte les exigences :
-- **multi-stage** : l'étape `build` installe les dépendances dans `/install`, l'image finale ne copie que ce dossier (pas d'outils ni de fichiers temporaires d'installation) ;
-- image de base **`python:3.12-slim`** ;
-- utilisateur **non root** (UID 10001) : si l'application était compromise, l'attaquant n'aurait pas les droits administrateur dans le conteneur ;
-- serveur de production **gunicorn** sur le port 8000 ;
-- argument de build **`APP_VERSION`** recopié en variable d'environnement, affiché par `/health` ;
-- base SQLite dans **`/tmp`** (seul dossier accessible en écriture à l'utilisateur non root) ;
-- **`HEALTHCHECK`** sur `/health` (en Python, car l'image slim ne contient pas `curl`).
+### Vue d'ensemble du pipeline mis en place
 
-`requirements.txt` est copié et installé **avant** le code : tant que les dépendances ne changent pas, Docker réutilise la couche `pip install` depuis son cache.
+```mermaid
+flowchart LR
+    A["Push sur main<br/>ou tag v*.*.*"] --> B["image<br/>build + push GHCR<br/>tags sha et semver"]
+    B --> C["deploy-recette<br/>déploiement par digest<br/>+ test de fumée"]
+    C --> D{"Approbation<br/>du binôme"}
+    D -->|Approve| E["deploy-production<br/>par digest + test de fumée<br/>+ résumé"]
+    E --> F["release<br/>tags v* uniquement"]
+    G["Incident en production"] --> H["rollback.yml<br/>lancement manuel"]
+    H --> I{"Approbation<br/>du binôme"}
+    I -->|Approve| J["Redéploie la version demandée<br/>+ test de fumée"]
+```
 
-Le `.dockerignore` exclut `.git`, `.github`, `.venv`, `tests`, `*.db`, les caches et la documentation : contexte de build plus léger et aucun fichier inutile ou sensible dans l'image.
+### Synthèse des livrables
 
-Test local : `/health` renvoie `{"status":"ok","version":"0.0.1-local"}` et `docker exec vt id` affiche `uid=10001(vincitasks)`.
+| Critère de la grille | Où le trouver | Statut |
+|---|---|---|
+| Dockerfile : multi-stage, slim, non root, gunicorn, `APP_VERSION`, healthcheck | `Dockerfile`, `.dockerignore` · partie 2A | ✅ |
+| Image publiée sur GHCR avec tags sha et semver, cache de build | `.github/workflows/cd.yml` (job `image`) · étapes 3 et 4 | ✅ |
+| Permissions minimales par job, aucun secret en clair | `permissions:` de chaque job · tableau récapitulatif | ✅ |
+| Environnements recette et production, approbation obligatoire en production | Settings › Environments · étape 5 | ✅ |
+| Déploiement par digest et test de fumée vérifiant la version | `scripts/deploy.sh`, `scripts/smoke-test.sh` · étape 6 | ✅ |
+| Release v1.1.0 publiée et justification semver | job `release`, page Releases · étape 8 | ✅ |
+| Retour arrière fonctionnel, temps de restauration mesuré et analysé | `.github/workflows/rollback.yml` · étapes 9 et 10 | ✅ |
+| Rapport : tailles d'images, tag ou digest, captures | Ce document | ✅ |
 
-**Comparaison des tailles :**
+---
+
+### TP 2A · Construire et publier l'image
+
+#### Étape 1 · Le Dockerfile
+
+Chaque exigence de l'énoncé et la façon dont elle est réalisée :
+
+| Exigence | Dans le Dockerfile | Pourquoi |
+|---|---|---|
+| Multi-stage | Étape `build` qui installe les dépendances dans `/install`, puis image finale qui fait `COPY --from=build /install /usr/local` | L'image finale ne contient que le résultat, sans fichiers temporaires d'installation : plus légère et plus sûre |
+| Image de base slim | `FROM python:3.12-slim` | Debian allégée : moins de paquets, donc moins de failles possibles |
+| Utilisateur non root | `useradd --uid 10001 ...` puis `USER 10001` | Si l'application est compromise, l'attaquant n'a pas les droits administrateur dans le conteneur |
+| Serveur gunicorn | `CMD ["gunicorn", "-b", "0.0.0.0:8000", "wsgi:app"]` | Serveur de production (le serveur intégré de Flask est réservé au développement) ; `0.0.0.0` rend l'app joignable depuis l'extérieur du conteneur |
+| Version injectée au build | `ARG APP_VERSION` recopié dans `ENV APP_VERSION` | `ARG` n'existe que pendant le build ; `ENV` reste disponible à l'exécution, où l'app lit la version pour `/health` |
+| Base SQLite dans `/tmp` | `ENV VINCITASKS_DB=/tmp/vincitasks.db` | `/tmp` est accessible en écriture à l'utilisateur non root |
+| Healthcheck | `HEALTHCHECK ... CMD python -c "...urlopen('http://localhost:8000/health')..."` | Docker sait si l'app répond vraiment ; en Python car l'image slim ne contient pas `curl` |
+
+**Optimisation du cache des couches** : `requirements.txt` est copié et installé **avant** le code de l'application. Tant que les dépendances ne changent pas, Docker réutilise la couche `pip install` et seul le code est recopié : les builds suivants sont beaucoup plus rapides.
+
+**Le `.dockerignore`** limite ce qui est envoyé au moteur de build :
+
+| Exclu | Raison |
+|---|---|
+| `.git`, `.github` | Historique et pipeline : inutiles dans l'image, et l'historique peut contenir des informations sensibles |
+| `.venv`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `.ruff_cache/` | Environnement Windows et caches locaux, lourds et inutiles (l'image installe ses propres dépendances) |
+| `tests`, `rapport-tests.xml` | Les tests s'exécutent dans la CI, pas en production |
+| `*.db` | Ne jamais embarquer de données locales dans une image |
+| `captures`, `RAPPORT.md` | Documentation sans rapport avec l'exécution |
+
+#### Étape 2 · Test en local
+
+```
+docker build --build-arg APP_VERSION=0.0.1-local -t vincitasks:local .
+docker run -d --name vt -p 8000:8000 vincitasks:local
+curl.exe http://localhost:8000/health   →  {"status":"ok","version":"0.0.1-local"}
+docker exec vt id                        →  uid=10001(vincitasks) gid=10001(vincitasks)
+```
+
+La version passée au build est bien affichée par l'application, et le processus ne tourne pas en root :
+
+![Test local de l'image](captures/j2-etape2-test-local.png)
+
+**Comparaison des tailles d'image** (même application, seule l'image de base change) :
 
 | Image de base | Taille sur disque | Taille compressée (téléchargée) |
 |---|---|---|
-| `python:3.12-slim` (multi-stage) | **196 Mo** | **47,3 Mo** |
-| `python:3.12` (image complète) | 1,62 Go | 416 Mo |
+| `python:3.12-slim` + multi-stage | **196 Mo** | **47,3 Mo** |
+| `python:3.12` (complète) | 1,62 Go | 416 Mo |
+| **Gain** | **÷ 8 environ** | **÷ 9 environ** |
 
-L'image slim est environ **8 fois plus petite** : téléchargement et déploiement plus rapides, et surtout moins de logiciels embarqués, donc une **surface d'attaque réduite** (moins de paquets pouvant contenir des vulnérabilités).
+![Comparaison des tailles](captures/j2-etape2-tailles-images.png)
 
-### Publication de l'image et première version (étapes 3 et 4)
+L'image complète embarque des compilateurs, des bibliothèques de développement et de nombreux outils dont l'application n'a pas besoin. L'image slim se télécharge et se déploie plus vite, et réduit la **surface d'attaque** : moins de paquets, donc moins de vulnérabilités potentielles (ce que les scanners du Jour 3 vérifieront).
 
-Le workflow `.github/workflows/cd.yml` se déclenche sur chaque push dans `main` et sur les tags `v*.*.*`. Le job `image` n'a que les permissions `contents: read` et `packages: write`. Il installe Buildx, se connecte à `ghcr.io` avec le jeton automatique `GITHUB_TOKEN` (aucun secret en clair), calcule les tags avec `docker/metadata-action` (`type=sha` et `type=semver`), puis construit et pousse l'image avec `APP_VERSION` en argument de build. Le cache de build est stocké dans GitHub Actions (`cache-from: type=gha`, `cache-to: type=gha,mode=max`).
+#### Étape 3 · Publier l'image depuis le pipeline
 
-Version **v1.0.0** publiée avec `git tag -a v1.0.0` : l'image porte les tags `1.0.0`, `sha-dee0c40` et `latest`.
+Le workflow `.github/workflows/cd.yml` se déclenche sur chaque push dans `main` et sur les tags `v*.*.*`. Le job `image` enchaîne :
+
+| Étape du job | Action utilisée | Rôle |
+|---|---|---|
+| Récupérer le code | `actions/checkout@v4` | Disposer du Dockerfile et du code |
+| Installer Buildx | `docker/setup-buildx-action@v3` | Moteur de build avancé, nécessaire pour le cache GitHub Actions |
+| Se connecter à GHCR | `docker/login-action@v3` | Authentification avec le jeton automatique `GITHUB_TOKEN` : **aucun mot de passe en clair** |
+| Calculer les tags | `docker/metadata-action@v5` | `type=sha` → `sha-xxxxxxx` (le commit) ; `type=semver,pattern={{version}}` → `1.0.0` sur un tag de version |
+| Construire et pousser | `docker/build-push-action@v6` | Build avec `APP_VERSION` = version calculée, push sur `ghcr.io/tarmi95/vincitasks` |
+| Cache de build | `cache-from: type=gha` / `cache-to: type=gha,mode=max` | Les couches inchangées sont réutilisées d'une exécution à l'autre |
+
+Après la première fusion, l'image apparaît dans les packages du compte avec le tag `sha-dee0c40` :
+
+![Versions de l'image sur GHCR](captures/j2-etape3-ghcr-versions.png)
+
+Une version « taguée » est en réalité un **index** qui pointe vers deux éléments sans tag : l'image `linux/amd64` elle-même, et une **attestation de provenance** générée par Buildx, qui décrit comment et à partir de quel commit l'image a été construite (sécurité de la chaîne d'approvisionnement).
+
+#### Étape 4 · Première version v1.0.0
+
+```
+git tag -a v1.0.0 -m "Première version livrable"
+git push origin v1.0.0
+```
+
+Le tag relance le CD : l'image reçoit les tags `1.0.0`, `sha-dee0c40` et `latest`.
 
 **Digest de l'image 1.0.0** :
 
@@ -149,48 +231,158 @@ Version **v1.0.0** publiée avec `git tag -a v1.0.0` : l'image porte les tags `1
 sha256:59c4f54c04a0a35c8606389de8be2bfb0975c63ecb60b3098c4af378a2ca189a
 ```
 
-**Tag ou digest ?** Un tag (`1.0.0`, `latest`, `sha-dee0c40`) est une étiquette lisible qui peut être déplacée vers une autre image, alors qu'un digest est l'empreinte SHA-256 du contenu de l'image : il est immuable et change dès qu'un seul octet change. Déployer par digest garantit donc de déployer exactement l'image qui a été construite et testée.
+![Digest de l'image 1.0.0](captures/j2-etape4-digest-1.0.0.png)
 
-Exemple observé : le tag `sha-dee0c40` désignait d'abord l'image construite lors de la fusion ; après le tag `v1.0.0` posé sur le même commit, l'image a été reconstruite avec `APP_VERSION=1.0.0` (nouveau digest) et le tag `sha-dee0c40` s'est déplacé vers elle.
+**Tag ou digest ?**
 
-Chaque version publiée contient aussi deux éléments sans tag : l'image `linux/amd64` elle-même et une attestation de provenance générée par Buildx (preuve de l'origine de l'image).
-
-### Déploiement continu en recette et en production (étapes 5 à 7)
-
-| Environnement | Règles de protection | Pourquoi |
+| | Tag (`1.0.0`, `latest`, `sha-dee0c40`) | Digest (`sha256:59c4…`) |
 |---|---|---|
-| `recette` | Aucune ; déploiement autorisé depuis `main` et les tags `v*` | La recette doit recevoir chaque version automatiquement pour être testée au plus tôt. |
-| `production` | Required reviewers (binôme), Prevent self-review, pas de contournement par les administrateurs ; `main` et tags `v*` uniquement | Une personne autre que l'auteur doit valider la mise en production : c'est de la **livraison continue** (décision humaine), pas du déploiement continu. |
+| Nature | Étiquette lisible, choisie par l'humain | Empreinte SHA-256 calculée à partir du contenu |
+| Peut changer ? | **Oui**, on peut le déplacer vers une autre image | **Non**, immuable : un octet modifié donne un autre digest |
+| Usage | Communiquer une version | Déployer exactement l'image testée |
 
-Le job `image` expose deux sorties : la version et la **référence immuable** de l'image (`ghcr.io/tarmi95/vincitasks@sha256:...`). Les jobs `deploy-recette` puis `deploy-production` (permissions `contents: read` et `packages: read` uniquement) se connectent à GHCR, déploient **par digest** avec `scripts/deploy.sh`, puis lancent `scripts/smoke-test.sh`, qui vérifie que `/health` répond avec **la version attendue**. Le fichier `.gitattributes` force les fins de ligne LF des scripts, sinon ils échoueraient sur le runner Linux.
+**En deux phrases** : un tag est une étiquette qui peut être déplacée d'une image à une autre, alors qu'un digest est l'empreinte du contenu de l'image et ne peut jamais désigner autre chose. C'est pourquoi on déploie par digest : on a la garantie que l'image en production est exactement celle qui a été construite et testée.
 
-**Constat** : au premier passage, la production s'est déployée sans attendre, car la règle *Required reviewers* n'était pas cochée et les administrateurs pouvaient contourner les règles. Après correction de l'environnement, le pipeline s'arrête bien avant la production :
+**Exemple observé pendant le TP** : le tag `sha-dee0c40` désignait d'abord l'image construite lors de la fusion. Le tag `v1.0.0` a été posé sur le **même commit**, mais l'image a été reconstruite avec `APP_VERSION=1.0.0`, ce qui donne un **nouveau digest**. Le tag `sha-dee0c40` s'est alors **déplacé** vers cette nouvelle image, alors que l'ancien digest désigne toujours l'ancienne.
+
+---
+
+### TP 2B · Déploiement continu en recette et en production
+
+#### Étape 5 · Les environnements
+
+| Environnement | Règles de protection | Branches et tags autorisés | Pourquoi |
+|---|---|---|---|
+| `recette` | Aucune | `main`, `v*` | Chaque version doit être déployée et testée au plus tôt, sans intervention |
+| `production` | **Required reviewers** (binôme), **Prevent self-review**, pas de contournement par les administrateurs | `main`, `v*` | Une autre personne que l'auteur valide la mise en production |
+
+Avec cette approbation, notre chaîne relève de la **livraison continue** : tout est automatisé jusqu'à la production, mais la mise en production reste une **décision humaine**. Sans approbation, ce serait du **déploiement continu**.
+
+#### Étape 6 · Les jobs de déploiement
+
+| Job | Dépend de | Environnement | Ce qu'il fait |
+|---|---|---|---|
+| `image` | — | — | Construit et publie l'image ; expose deux **sorties** : `version` et `image` (référence par digest `ghcr.io/tarmi95/vincitasks@sha256:…`) |
+| `deploy-recette` | `image` | `recette` | Se connecte à GHCR, lance `scripts/deploy.sh recette <image@digest>`, puis `scripts/smoke-test.sh <version>` |
+| `deploy-production` | `image`, `deploy-recette` | `production` | Même chose **après approbation**, puis écrit un résumé (image, version, commit, auteur) dans `$GITHUB_STEP_SUMMARY` |
+
+**Les scripts** :
+
+| Script | Rôle |
+|---|---|
+| `scripts/deploy.sh` | Supprime l'ancien conteneur de l'environnement et lance la nouvelle image **par digest** |
+| `scripts/smoke-test.sh` | **Test de fumée** : interroge `/health` jusqu'à 20 fois (toutes les 2 s) et vérifie que la réponse contient **la version attendue**. Échoue si l'application ne répond pas ou si une autre version répond |
+| `.gitattributes` (`*.sh text eol=lf`) | Force les fins de ligne Linux : sans lui, Windows enregistre les scripts en CRLF et ils échouent sur le runner |
+
+Le test de fumée ne se contente pas de vérifier que « ça répond » : il vérifie que **c'est bien la nouvelle version** qui répond. Un déploiement qui aurait laissé tourner l'ancienne image serait donc détecté.
+
+#### Étape 7 · Le processus complet
+
+Après la fusion, l'image est construite, la recette est déployée automatiquement, puis le pipeline **s'arrête** avant la production :
 
 ![Attente d'approbation avant la production](captures/j2-etape7-attente-approbation.png)
 
-Après approbation par le binôme, la production est déployée par digest et le résumé est écrit dans la page de l'exécution :
+Seul le binôme peut débloquer le déploiement (*Review needed from sulispurz*) :
+
+![Revue requise par le binôme](captures/j2-etape7-revue-requise.png)
+
+Après approbation, la production est déployée **par digest** et le résumé est publié dans l'exécution :
 
 ![Résumé du déploiement en production](captures/j2-etape7-resume-deploiement.png)
 
-### Release versionnée (étape 8)
+> **Constat et correction** : au premier passage, la production s'est déployée sans attendre. La règle *Required reviewers* n'était pas cochée et l'option *Allow administrators to bypass* était active. Après correction de l'environnement et relance, le pipeline s'est bien arrêté avant la production. Cela montre l'intérêt de **tester les règles** et pas seulement de les configurer.
 
-Le job `release` ne s'exécute que sur les tags (`if: startsWith(github.ref, 'refs/tags/v')`), après la production, avec la seule permission `contents: write`. Il crée la release GitHub avec des notes générées automatiquement à partir des PR fusionnées.
+---
 
-**Pourquoi v1.1.0 est un incrément mineur** : selon le versionnement sémantique `MAJEUR.MINEUR.CORRECTIF`, on augmente le numéro **mineur** quand on ajoute une fonctionnalité **compatible avec l'existant**. Le champ `priority` est une nouveauté optionnelle avec une valeur par défaut (`normale`) : les clients qui ne l'envoient pas continuent de fonctionner, et les routes existantes ne changent pas. Ce n'est donc pas une version **majeure** (aucun changement cassant) ni un **correctif** (ce n'est pas une correction de bug). Remarque : dans notre dépôt, le champ priorité avait déjà été fusionné avant le tag v1.0.0 ; les ajouts depuis 1.0.0 (déploiement continu, release, retour arrière) sont eux aussi des nouveautés compatibles, ce qui justifie également un incrément mineur.
+### TP 2C · Release versionnée et retour arrière
 
-### Retour arrière (étapes 9 et 10)
+#### Étape 8 · Release automatique v1.1.0
 
-Le workflow `.github/workflows/rollback.yml` se lance à la main (`workflow_dispatch`) avec une entrée obligatoire `version`. Il s'exécute dans l'environnement `production` (donc **avec approbation**), vérifie le format de la version, tire l'image `ghcr.io/tarmi95/vincitasks:<version>` (échec explicite si elle n'existe pas), la déploie et lance le test de fumée avec cette version.
+Le job `release` s'exécute uniquement sur les tags (`if: startsWith(github.ref, 'refs/tags/v')`), **après** la production, avec la seule permission `contents: write`. Il lance `gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag` : la release est créée avec des notes générées automatiquement à partir des PR fusionnées.
 
-**Exercice d'incident** : la 1.1.0 est déclarée défectueuse, retour à la 1.0.0.
+Pipeline complet de la v1.1.0 : image, recette, production (après approbation), puis release :
 
-| Étape | Heure |
+![Pipeline complet de la v1.1.0](captures/j2-etape8-pipeline-v1.1.0.png)
+
+![Job de release](captures/j2-etape8-release.png)
+
+**Pourquoi v1.1.0 est un incrément mineur** (versionnement sémantique `MAJEUR.MINEUR.CORRECTIF`) :
+
+| Type d'incrément | Quand l'utiliser | Notre cas |
+|---|---|---|
+| MAJEUR (`2.0.0`) | Changement **incompatible** : un client existant ne fonctionne plus | ❌ Aucune route modifiée ou supprimée |
+| **MINEUR (`1.1.0`)** | **Nouvelle fonctionnalité compatible** avec l'existant | ✅ Le champ `priority` est optionnel, avec une valeur par défaut (`normale`) : les anciens clients continuent de fonctionner |
+| CORRECTIF (`1.0.1`) | Correction de bug, sans nouveauté | ❌ Ce n'est pas une correction |
+
+> Remarque : dans notre dépôt, le champ priorité avait déjà été fusionné avant le tag v1.0.0. Les ajouts depuis 1.0.0 (déploiement continu, release automatique, retour arrière) sont eux aussi des nouveautés compatibles, ce qui justifie également un incrément mineur.
+
+#### Étape 9 · Le workflow de retour arrière
+
+`.github/workflows/rollback.yml` :
+
+| Élément | Choix | Pourquoi |
+|---|---|---|
+| Déclenchement | `workflow_dispatch` avec une entrée obligatoire `version` | Lancement manuel, au moment de l'incident |
+| Environnement | `production` | Un retour arrière est un déploiement : il passe par la **même approbation** |
+| Validation de l'entrée | Format `X.Y.Z` vérifié par une expression régulière ; entrée passée par variable d'environnement | Éviter une version invalide et toute **injection de commande** dans le script |
+| Vérification de l'image | `docker pull ghcr.io/tarmi95/vincitasks:<version>`, **échec explicite** si elle n'existe pas | Ne jamais « réussir » un retour arrière vers une version inexistante |
+| Déploiement et vérification | `scripts/deploy.sh` puis `scripts/smoke-test.sh <version>` | Mêmes scripts que le déploiement normal : la procédure de retour arrière est **éprouvée** |
+
+#### Étape 10 · Exercice d'incident : retour à la 1.0.0
+
+Scénario : la 1.1.0 est déclarée défectueuse par le support, il faut revenir à la 1.0.0.
+
+| Étape | Heure (Paris) |
 |---|---|
-| Décision de revenir à la 1.0.0 | **À compléter** |
-| Test de fumée réussi | **À compléter** |
-| **Temps de restauration (MTTR)** | **À compléter** |
+| Décision de revenir à la 1.0.0 | 12:11 |
+| Lancement du workflow *Rollback production* avec `1.0.0`, puis approbation par le binôme | entre les deux |
+| Test de fumée réussi (11:12:04 UTC) | 12:12:04 |
+| **Temps de restauration mesuré** | **environ 1 minute** |
 
-**Deux idées pour réduire ce temps** : **À compléter après l'exercice**
+![Étapes du retour arrière](captures/j2-etape10-rollback-job.png)
+
+![Résumé du retour arrière](captures/j2-etape10-rollback.png)
+
+**Analyse** : le job lui-même n'a duré que **13 secondes** (tirage de l'image 3 s, déploiement 2 s, test de fumée 2 s). Le reste du temps a servi à **lancer le workflow et à obtenir l'approbation**. Ce temps est court parce que le relecteur était disponible immédiatement ; dans un vrai incident (nuit, week-end), l'attente d'approbation serait l'étape la plus longue. Le temps mesuré ne compte pas non plus la **détection** de l'incident, qui fait partie du MTTR réel (métrique DORA « temps de restauration »).
+
+**Deux idées pour réduire le temps de restauration :**
+
+| Idée | Comment | Gain attendu |
+|---|---|---|
+| 1. Réduire l'attente d'approbation | Plusieurs relecteurs d'astreinte sur `production`, ou procédure d'urgence pré-approuvée pour revenir à la **dernière version validée** (déjà testée et approuvée) | Supprime l'étape la plus longue en situation réelle |
+| 2. Automatiser le retour arrière | Si le test de fumée échoue en production, le pipeline redéploie automatiquement la version précédente ; ou déploiement **blue/green** (l'ancienne version reste démarrée et on bascule le trafic instantanément) ; plus une alerte de supervision sur `/health` | Retour arrière en quelques secondes, sans action humaine, et détection plus rapide |
+
+---
+
+### Permissions par job (moindre privilège)
+
+Le workflow déclare `permissions: {}` au niveau global : **aucun droit par défaut**. Chaque job déclare seulement ce dont il a besoin.
+
+| Workflow / job | `contents` | `packages` | Justification |
+|---|---|---|---|
+| `cd.yml` › `image` | read | **write** | Lire le code, pousser l'image sur GHCR |
+| `cd.yml` › `deploy-recette` | read | read | Lire les scripts, tirer l'image |
+| `cd.yml` › `deploy-production` | read | read | Idem |
+| `cd.yml` › `release` | **write** | — | Créer la release GitHub |
+| `rollback.yml` › `rollback` | read | read | Lire les scripts, tirer l'image |
+
+**Aucun secret en clair** : l'authentification à GHCR et la création de la release utilisent le jeton temporaire `secrets.GITHUB_TOKEN`, généré par GitHub pour chaque exécution et expiré à la fin du job.
+
+### Difficultés rencontrées (Jour 2)
+
+| Problème | Cause | Solution |
+|---|---|---|
+| `failed to connect to the docker API` | Docker Desktop n'était pas démarré | Lancer Docker Desktop et vérifier avec `docker version` (client et serveur) |
+| `port is already allocated` sur le port 8000 | Des conteneurs d'un autre projet utilisaient déjà le port | Les arrêter avec `docker stop` (sans les supprimer) |
+| `curl` ne fonctionne pas comme prévu dans PowerShell | `curl` est un alias de `Invoke-WebRequest` | Utiliser `curl.exe` |
+| La production s'est déployée sans approbation | *Required reviewers* non coché, contournement admin autorisé | Corriger l'environnement `production`, relancer le pipeline |
+
+### Ce que j'ai retenu
+
+- Une image Docker est un **livrable immuable** : on la construit **une seule fois** et on déploie **la même** en recette puis en production (principe du *build unique*).
+- Le **digest** garantit que l'image déployée est exactement celle testée ; le **tag** sert à communiquer une version.
+- Les **environnements** GitHub apportent le contrôle humain avant la production et la traçabilité (qui a approuvé, quand, quelle image).
+- Un retour arrière doit être **préparé et testé à l'avance** : le jour de l'incident, il suffit de lancer une procédure déjà éprouvée.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
