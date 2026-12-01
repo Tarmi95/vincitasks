@@ -288,6 +288,12 @@ Test de fumée OK (essai 2) : {"status":"ok","version":"1.2.0"}
 | Succès silencieux : seule l'erreur `curl` du premier essai apparaissait, ce qui ressemblait à un échec | Chaque essai est annoncé, et le succès affiche la réponse complète de `/health` avec la version vérifiée |
 | Erreur `curl` brute à chaque tentative | Message clair (`2>/dev/null` masque l'erreur technique attendue pendant le démarrage) |
 
+**Résultat dans le pipeline** (job *Déploiement production*, commit `df5e3ea`) : au premier essai, le conteneur démarre encore ; au deuxième, `/health` répond avec la version attendue et le test réussit. Les logs montrent maintenant clairement **pourquoi** le test a réussi, et pas seulement qu'il a réussi.
+
+![Logs du test de fumée amélioré](captures/j2-etape6-smoke-test-logs.png)
+
+Le job *Release GitHub* apparaît comme **ignoré** sur cette exécution : c'est normal, il ne s'exécute que sur les tags `v*` (`if: startsWith(github.ref, 'refs/tags/v')`), et cette exécution a été déclenchée par un push sur `main`.
+
 
 #### Étape 7 · Le processus complet
 
