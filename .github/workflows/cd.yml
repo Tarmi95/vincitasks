@@ -137,8 +137,13 @@ jobs:
     permissions:
       contents: write  # créer la release
     steps:
-      - name: Créer la release avec les notes générées
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      - name: Créer la release (sauf si release-please l'a déjà créée)
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME déjà créée par release-please : rien à faire"
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
