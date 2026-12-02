@@ -1115,6 +1115,15 @@ Les deux tests sur `wsgi.py` **analysent le code sans le lancer** (module `ast` 
 
 #### Résultat après correction
 
-> ⏳ *Capture à ajouter : pytest après correction (tous les tests verts).*
+![pytest après correction : 16 PASSED, ruff OK](captures/j3-etape9-tests-vert.png)
+
+| | Avant correction | Après correction |
+|---|---|---|
+| Tests de sécurité (`test_security.py`) | 1 / 7 ✅ | **7 / 7** ✅ |
+| Tests fonctionnels (`test_tasks.py`) | 9 / 9 ✅ | **9 / 9** ✅ (aucune régression) |
+| `ruff check` | ✅ | ✅ |
+| Bandit (sévérité moyenne et plus) | ❌ 3 failles | ✅ attendu en CI : 0 faille |
+
+Les 9 anciens tests passent toujours : la correction a supprimé les failles **sans changer le comportement normal** de l'application (la recherche `?q=CI` renvoie toujours la bonne tâche).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline

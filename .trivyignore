@@ -1,0 +1,36 @@
+# ============================================================================
+# .trivyignore : EXCEPTIONS DOCUMENTÉES AU SCAN TRIVY (Jour 3, étape 11)
+# Trivy lit ce fichier automatiquement (jobs SCA et Image de security.yml) :
+# une vulnérabilité listée ici ne fait plus échouer le pipeline.
+#
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R8 : toute dérogation est justifiée, validée par le RSSI et limitée à 30 jours.
+#   R3 : une exception ne supprime pas le risque : elle le rend visible et daté.
+#
+# Format obligatoire de chaque exception (une par bloc) :
+#   - Identifiant     : CVE ou identifiant de l'avis
+#   - Composant       : paquet et version concernés
+#   - Justification   : pourquoi on ne peut pas corriger, pourquoi le risque est acceptable
+#   - Mesure          : ce qui réduit le risque en attendant
+#   - Validé par      : nom et rôle de la personne qui accepte le risque
+#   - Créée le        : date
+#   - Expire le       : 30 jours maximum (R8). Trivy réactive l'alerte tout seul
+#                       à cette date grâce au suffixe « exp: » de la ligne.
+#
+# État au 02/12/2026 : AUCUNE vulnérabilité réelle n'est ignorée. Toutes celles
+# trouvées en partie B ont un correctif et ont été corrigées (étape 10).
+# L'exception ci-dessous est FICTIVE : elle sert uniquement à démontrer le format
+# demandé par le TP. Son identifiant n'existe pas, elle n'ignore donc rien de réel.
+# ============================================================================
+
+# --- Exception n° 1 (FICTIVE, démonstration du format) ----------------------
+# Identifiant   : CVE-0000-00001 (fictif)
+# Composant     : libexemple1 1.2.3 (paquet Debian de l'image de base)
+# Justification : faille dans une fonction d'export que VinciTasks n'appelle
+#                 jamais ; le correctif Debian n'est pas encore publié.
+# Mesure        : surveillance hebdomadaire (scan du lundi) ; mise à jour de
+#                 l'image dès la publication du correctif.
+# Validé par    : RSSI VinciTasks (validation fictive, exercice pédagogique)
+# Créée le      : 2026-12-02
+# Expire le     : 2027-01-01 (30 jours, règle R8)
+CVE-0000-00001 exp:2027-01-01

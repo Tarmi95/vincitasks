@@ -6,6 +6,9 @@
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R3 : détecter les composants vulnérables ou obsolètes (pip, actions, image Docker)
 #   R2 : chaque mise à jour arrive par PR, relue et testée avant fusion (pas de fusion automatique)
+#   R3/R7 : cooldown de 7 jours (alerte Semgrep dependabot-missing-cooldown, Jour 3 partie B) :
+#           une version piégée (ex. incident trivy-action, mars 2026) est généralement
+#           détectée et retirée dans les jours qui suivent sa publication.
 # ============================================================================
 
 version: 2
@@ -17,6 +20,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)   # préfixe conventionnel : pas de nouvelle version release-please
+    cooldown:
+      default-days: 7       # attendre 7 jours avant de proposer une version toute neuve (Semgrep, R3/R7)
 
   # Actions utilisées dans les workflows (met à jour le SHA ET le commentaire de version)
   - package-ecosystem: github-actions
@@ -25,6 +30,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: ci(deps)
+    cooldown:
+      default-days: 7       # attendre 7 jours avant de proposer une version toute neuve (Semgrep, R3/R7)
 
   # Image de base du Dockerfile (python:3.12-slim)
   - package-ecosystem: docker
@@ -33,3 +40,5 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)
+    cooldown:
+      default-days: 7       # attendre 7 jours avant de proposer une version toute neuve (Semgrep, R3/R7)
