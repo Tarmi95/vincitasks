@@ -563,15 +563,52 @@ La version a été **calculée** à partir des commits et non choisie à la main
 
 > **Contexte** : le RSSI a publié la PSSI applicable aux développements et soupçonne que le code contient des secrets et des vulnérabilités. Objectif de la partie A : **trouver les secrets, les retirer, empêcher qu'ils reviennent**, et durcir le pipeline.
 
-### Synthèse de la partie A et lien avec la PSSI
+### La PSSI VinciTasks (annexe A)
 
-| Règle PSSI | Ce qui a été mis en place | Étape |
-|---|---|---|
-| **R1** · aucun secret dans le code ni l'historique, révocation sous 24 h | Inventaire gitleaks + bandit, procédure de remédiation, secrets externalisés, gitleaks en CI et en pre-commit, `.gitleaksignore` documenté | 1 à 4 |
-| **R4** · analyse de sécurité automatisée à chaque modification | Workflow `security.yml` (job gitleaks) sur chaque PR et chaque push sur `main` | 4 |
-| **R7** · moindre privilège, secrets dans un gestionnaire dédié | `SECRET_KEY` dans les secrets de l'environnement `production` ; `permissions: {}` partout ; `persist-credentials: false` ; actions épinglées par SHA | 3 et 5 |
-| **R8** · dérogation justifiée et limitée | Le secret révoqué reste dans l'historique : choix argumenté (pas de réécriture), tracé dans `.gitleaksignore` | 2 et 4 |
-| **R3** · pas de vulnérabilité haute/critique avec correctif | Dependabot surveille chaque semaine `pip`, les actions et l'image Docker | 6 |
+| Réf. | Règle (résumé) |
+|---|---|
+| **R1** | Aucun secret dans le code source ni dans l'historique Git ; tout secret exposé est révoqué sous 24 h |
+| **R2** | Toute modification destinée à la production est revue par une personne distincte de l'auteur, avec une approbation tracée avant déploiement |
+| **R3** | Aucune vulnérabilité haute ou critique disposant d'un correctif dans un composant livré en production |
+| **R4** | Analyse de sécurité automatisée du code à chaque modification ; anomalies de sévérité moyenne ou plus **bloquantes** |
+| **R5** | Images de conteneurs : base minimale maintenue, exécution sans root, analyse avant publication |
+| **R6** | Inventaire des composants (SBOM) produit et conservé pour chaque version livrée |
+| **R7** | Moindre privilège pour les comptes techniques et les pipelines ; secrets dans un coffre ou un gestionnaire dédié |
+| **R8** | Toute dérogation est justifiée, validée par le RSSI et limitée à 30 jours |
+| **R9** | Tests de sécurité dynamiques de l'application en recette avant toute mise en production |
+| **R10** | Journaux des pipelines et preuves de contrôle conservés au moins 90 jours |
+
+### Matrice de conformité (état à la fin de la partie A)
+
+| Réf. | Statut | Ce qui est en place | Preuve (fichier ou réglage) | Reste à faire |
+|---|---|---|---|---|
+| **R1** | ✅ Conforme, avec dérogation | Secrets retirés du code ; gitleaks en CI (historique complet), en pre-commit et *Push protection* GitHub ; procédure de révocation rédigée | `app/config.py`, `security.yml`, `.pre-commit-config.yaml`, Settings › Advanced Security | Les secrets révoqués restent dans l'historique : dérogation R8 |
+| **R2** | ✅ Conforme | Ruleset : PR obligatoire, 1 approbation, revue des CODEOWNERS ; environnement `production` avec *Required reviewers* et *Prevent self-review* | Ruleset de `main`, `CODEOWNERS`, `cd.yml`, `rollback.yml` | — |
+| **R3** | 🟡 Partiel | Dependabot surveille chaque semaine pip, les actions et l'image Docker | `.github/dependabot.yml`, PR Dependabot | Analyse des vulnérabilités connues (pip-audit, scan d'image) et traitement des PR : **partie B** |
+| **R4** | 🟡 Partiel | Analyse de secrets automatisée à chaque PR et chaque push | `security.yml` (job `Secrets (gitleaks)`) | Analyse du **code** (bandit, SAST) bloquante dès la sévérité moyenne : B104, B608 et B506 sont encore présents → **partie B** ; rendre le check gitleaks obligatoire dans le ruleset |
+| **R5** | 🟡 Partiel | Image `python:3.12-slim`, multi-stage, utilisateur non root (UID 10001) | `Dockerfile` | Analyse de l'image **avant publication** (scan de vulnérabilités) → **partie B** |
+| **R6** | ⏳ À venir | — | — | Générer et conserver un SBOM par version → **partie B ou C** |
+| **R7** | ✅ Conforme | `permissions: {}` partout et droits job par job ; actions épinglées par SHA ; `persist-credentials: false` ; `SECRET_KEY` dans les secrets de l'environnement `production` ; jeton release-please limité au dépôt et à durée courte | Les 5 workflows, Settings › Environments › production | — |
+| **R8** | ✅ Conforme (validation RSSI à obtenir) | Chaque secret révoqué ignoré est listé, justifié et daté | `.gitleaksignore` | Faire valider la dérogation par le RSSI, avec une échéance de 30 jours maximum |
+| **R9** | ⏳ À venir | La recette est déployée automatiquement avant la production (Jour 2) | `cd.yml` (`deploy-recette`) | Tests dynamiques (DAST) sur la recette → **Jour 4** |
+| **R10** | ✅ Conforme | Journaux des exécutions et artefacts conservés par GitHub Actions (90 jours par défaut) ; résumés de déploiement ; historique des environnements | Onglet Actions, Settings › Actions › General (*Artifact and log retention*) | — |
+
+**Traçabilité dans le code** : chaque fichier de configuration indique en commentaire les règles PSSI qu'il applique. Un auditeur peut ainsi partir d'une règle et retrouver le fichier qui la met en œuvre, ou l'inverse.
+
+| Fichier | Règles référencées en commentaire |
+|---|---|
+| `.github/workflows/ci.yml` | R2, R4, R7 |
+| `.github/workflows/cd.yml` | R1, R2, R5, R7, R10 |
+| `.github/workflows/rollback.yml` | R1, R2, R7, R10 |
+| `.github/workflows/security.yml` | R1, R4, R7, R8 |
+| `.github/workflows/release-please.yml` | R2, R7 |
+| `.github/dependabot.yml` | R2, R3 |
+| `.github/CODEOWNERS` | R2 |
+| `.pre-commit-config.yaml` | R1 |
+| `.gitleaksignore` | R1, R8 |
+| `Dockerfile` | R5, R7 |
+| `scripts/deploy.sh` | R7 |
+| `app/config.py` | R1, R7 |
 
 ---
 
@@ -698,6 +735,30 @@ L'empreinte désigne **ce secret précis, dans ce commit précis** : un nouveau 
 Deux enseignements :
 1. **Deux versions d'un même outil n'appliquent pas les mêmes règles.** Il faut figer la version utilisée par la CI (`GITLEAKS_VERSION: 8.30.1` dans `security.yml`), comme on fige les actions par SHA : le résultat devient **reproductible**, identique en local et en CI.
 2. Le **scan complet de l'historique** a joué son rôle : il a trouvé un secret que l'analyse locale avait raté. Cet identifiant de clé avait été classé « vrai secret » dès l'étape 1, et révoqué avec la clé secrète : son empreinte (`3882f8d…:app/config.py:aws-access-token:9`) est ajoutée à `.gitleaksignore`, avec le même commentaire de révocation.
+
+**Les deux corrections appliquées :**
+
+**1. Figer la version de gitleaks dans la CI** (`security.yml`) :
+
+![Version de gitleaks figée dans security.yml](captures/j3-etape4-security-yml-version.png)
+
+| Sans `GITLEAKS_VERSION` | Avec `GITLEAKS_VERSION: 8.30.1` |
+|---|---|
+| L'action télécharge **sa** version par défaut, qui peut changer d'une version de l'action à l'autre | La CI utilise **exactement** la même version que le poste du développeur |
+| Le même code peut être vert en local et rouge en CI (ou l'inverse) : on ne sait plus quel résultat croire | **Même code = même résultat**, partout : un développeur peut reproduire en local ce que la CI a trouvé |
+| Une mise à jour silencieuse des règles peut faire échouer le pipeline du jour au lendemain, sans modification du code | Le changement de version devient **volontaire et tracé** : Dependabot proposera la mise à jour dans une PR, qu'on relira et testera |
+
+C'est le même principe que l'épinglage des actions par SHA (étape 5) et que le déploiement par digest (Jour 2) : **un contrôle de sécurité doit être reproductible**, sinon on ne peut pas s'appuyer sur lui pour prouver la conformité lors d'un audit.
+
+> Figer la version a aussi un coût : on ne profite pas automatiquement des **nouvelles règles** de détection. C'est un choix assumé : les mises à jour de l'outil passent par une PR, ce qui permet de voir **ce qu'elles changent** (nouveaux secrets trouvés ou fausses alertes) avant de les adopter.
+
+**2. Documenter le 2e secret révoqué** dans `.gitleaksignore` :
+
+![Les deux secrets révoqués dans .gitleaksignore](captures/j3-etape4-gitleaksignore.png)
+
+Chaque ligne d'empreinte est précédée d'un **commentaire** : quel secret, d'où il vient, **quand il a été révoqué** et pourquoi il est ignoré. Ce fichier sert de **registre des dérogations** (règle R8) : un auditeur peut vérifier que chaque secret ignoré a bien été traité, et qu'aucun secret n'est ignoré « pour faire passer la CI ».
+
+L'empreinte reste volontairement **précise** (commit, fichier, règle, ligne) : la même clé copiée dans un autre fichier ou un nouveau commit serait **toujours détectée**. Ignorer toute la règle `aws-access-token` ou tout le fichier `app/config.py` aurait été plus simple, mais aurait aveuglé l'outil pour l'avenir.
 
 **Hook pre-commit** : `.pre-commit-config.yaml` déclare le hook `gitleaks-system` (il utilise le gitleaks installé sur le poste). Après `pre-commit install`, gitleaks analyse **les fichiers préparés pour le commit (`git add`) avant qu'il soit créé**. Test : un faux jeton GitHub (`ghp_` suivi de 36 caractères) → **commit refusé**, la valeur est masquée dans la sortie (`--redact`) :
 
