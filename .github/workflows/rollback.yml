@@ -1,12 +1,18 @@
+# ============================================================================
+# ROLLBACK : RETOUR À UNE VERSION PRÉCÉDENTE EN PRODUCTION (Jour 2)
+# À lancer à la main en cas d'incident : Actions > Rollback production >
+# Run workflow, en indiquant la version à restaurer (ex. 1.0.0).
+#
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R2 : un retour arrière est un déploiement en production : même approbation obligatoire
 #   R7 : permissions minimales, entrée validée et passée par variable d'environnement
 #   R10 : chaque retour arrière laisse une trace (journaux Actions, résumé)
+# ============================================================================
 
 name: Rollback production
 
 on:
-  workflow_dispatch:
+  workflow_dispatch:       # uniquement à la main
     inputs:
       version:
         description: "Version à restaurer (ex. 1.0.0)"
@@ -31,6 +37,7 @@ jobs:
         with:
           persist-credentials: false
 
+      # Refuse tout ce qui n'a pas la forme 1.2.3 (sécurité et erreur de frappe)
       - name: Vérifier le format de la version
         run: |
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -45,6 +52,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Télécharge l'image de cette version ; si elle n'existe pas, on s'arrête
+      # avec un message clair au lieu de "réussir" un faux retour arrière
       - name: Tirer l'image (échec explicite si elle n'existe pas)
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
@@ -54,6 +63,7 @@ jobs:
           fi
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
+      # Mêmes scripts que le déploiement normal : procédure éprouvée
       - name: Déployer la version précédente
         env:
           SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production (R1, R7)
@@ -62,6 +72,7 @@ jobs:
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
 
+      # Trace du retour arrière dans la page "Summary" (sert à mesurer le MTTR)
       - name: Résumé du retour arrière
         run: |
           {
