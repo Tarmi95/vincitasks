@@ -17,7 +17,7 @@ jobs:
       #   feat: -> version mineure, fix: -> correctif, feat!: -> majeure
       # puis ouvre ou met à jour la PR de release (CHANGELOG + numéro de version).
       # Quand cette PR est fusionnée, il crée le tag vX.Y.Z et la release GitHub.
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           # Jeton dédié (et non GITHUB_TOKEN) : sinon la PR ne déclencherait pas la CI
           # et le tag ne déclencherait pas cd.yml
