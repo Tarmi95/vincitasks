@@ -1,3 +1,7 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R1 : secrets révoqués sous 24 h ; ils restent dans l'historique (pas de réécriture, voir RAPPORT.md)
+#   R8 : ce fichier est le registre des dérogations, chaque entrée est justifiée et datée
+
 # Secrets révoqués : ils restent dans l'historique Git mais ne sont plus valides.
 # Format : commit:fichier:règle:ligne (champ « Fingerprint » de gitleaks)
 

@@ -1,3 +1,9 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R1 : aucun secret dans le code ni l'historique (gitleaks, historique complet avec fetch-depth: 0)
+#   R4 : analyse de sécurité automatisée à chaque modification (push sur main et chaque PR)
+#   R7 : permissions minimales, actions épinglées par SHA, version de gitleaks figée
+#   R8 : les secrets révoqués ignorés sont listés et justifiés dans .gitleaksignore
+
 name: Sécurité
 
 on:

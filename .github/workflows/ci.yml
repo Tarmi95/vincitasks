@@ -1,3 +1,8 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R4 : chaque modification (push, PR) est analysée automatiquement (lint, tests)
+#   R7 : permissions minimales par job, actions épinglées par SHA, persist-credentials: false
+#   R2 : les checks de ce workflow sont obligatoires dans le ruleset de main
+
 name: CI
 
 on:
@@ -6,7 +11,7 @@ on:
   pull_request:
     branches: [main]
 
-# Aucun droit par défaut : chaque job déclare uniquement ce dont il a besoin
+# Aucun droit par défaut : chaque job déclare uniquement ce dont il a besoin (R7)
 permissions: {}
 
 concurrency:

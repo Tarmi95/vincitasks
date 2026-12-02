@@ -1,3 +1,6 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R1 : un secret est bloqué sur le poste du développeur, avant même le commit
+
 # Vérifications lancées automatiquement avant chaque commit.
 # Installation : pip install pre-commit, puis pre-commit install
 repos:

@@ -1,3 +1,7 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R5 : image de base minimale maintenue (python:3.12-slim), exécution sans root (USER 10001)
+#   R7 : moindre privilège dans le conteneur ; aucun secret dans l'image (fourni à l'exécution)
+
 # ---------- Étape 1 : build (installe les dépendances dans /install) ----------
 FROM python:3.12-slim AS build
 

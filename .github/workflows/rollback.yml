@@ -1,3 +1,8 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R2 : un retour arrière est un déploiement en production : même approbation obligatoire
+#   R7 : permissions minimales, entrée validée et passée par variable d'environnement
+#   R10 : chaque retour arrière laisse une trace (journaux Actions, résumé)
+
 name: Rollback production
 
 on:
@@ -51,7 +56,7 @@ jobs:
 
       - name: Déployer la version précédente
         env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production (R1, R7)
         run: bash scripts/deploy.sh production "$IMAGE"
 
       - name: Test de fumée

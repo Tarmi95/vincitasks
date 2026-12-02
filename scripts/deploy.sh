@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# PSSI R7 : le secret est transmis au conteneur par variable d'environnement, jamais écrit dans l'image ni dans le code
 set -euo pipefail
 ENV_NAME="$1"; IMAGE="$2"
 echo "Déploiement de ${IMAGE} sur ${ENV_NAME}"
