@@ -9,7 +9,7 @@
 # ============================================================================
 
 # ---------- Étape 1 : build (installe les dépendances dans /install) ----------
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 
 WORKDIR /src
 # On copie d'abord requirements.txt seul : tant qu'il ne change pas,
@@ -18,7 +18,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale (ne garde que le résultat) ----------
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # ARG : existe seulement pendant le build (--build-arg APP_VERSION=...)
 # ENV : existe quand le conteneur tourne (l'app lit APP_VERSION pour /health)
