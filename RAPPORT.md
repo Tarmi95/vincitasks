@@ -760,6 +760,16 @@ Chaque ligne d'empreinte est précédée d'un **commentaire** : quel secret, d'o
 
 L'empreinte reste volontairement **précise** (commit, fichier, règle, ligne) : la même clé copiée dans un autre fichier ou un nouveau commit serait **toujours détectée**. Ignorer toute la règle `aws-access-token` ou tout le fichier `app/config.py` aurait été plus simple, mais aurait aveuglé l'outil pour l'avenir.
 
+**Vérification en CI** : le scan complet de l'historique a été relancé à la main sur la branche de correction. L'exécution **#17** (`fix/gitleaks-ci`, avec la version figée et le `.gitleaksignore` complété) est **verte**, alors que le même scan lancé sur `main` avant la correction (**#15**) était rouge :
+
+![Scan complet : rouge avant la correction (#15), vert après (#17)](captures/j3-etape4-gitleaks-ci-ok.png)
+
+| Exécution | Branche | Déclencheur | Résultat |
+|---|---|---|---|
+| #15 | `main` (avant correction) | Manuel, historique complet | ❌ clé AWS détectée |
+| #16 | `fix/gitleaks-ci` | PR #30, nouveaux commits seulement | ✅ |
+| #17 | `fix/gitleaks-ci` (après correction) | Manuel, historique complet | ✅ les 2 secrets révoqués sont ignorés, rien d'autre n'est trouvé |
+
 **Hook pre-commit** : `.pre-commit-config.yaml` déclare le hook `gitleaks-system` (il utilise le gitleaks installé sur le poste). Après `pre-commit install`, gitleaks analyse **les fichiers préparés pour le commit (`git add`) avant qu'il soit créé**. Test : un faux jeton GitHub (`ghp_` suivi de 36 caractères) → **commit refusé**, la valeur est masquée dans la sortie (`--redact`) :
 
 ![Commit refusé par le hook gitleaks](captures/j3-etape4-precommit-refus.png)
