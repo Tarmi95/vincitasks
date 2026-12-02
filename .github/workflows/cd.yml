@@ -1,42 +1,59 @@
+# ============================================================================
+# CD : DÉPLOIEMENT CONTINU (Jour 2)
+# Après chaque fusion dans main (ou chaque tag de version vX.Y.Z) :
+#   1. construire l'image Docker et la publier sur GHCR
+#   2. la déployer en RECETTE automatiquement, puis la tester
+#   3. la déployer en PRODUCTION après APPROBATION d'un humain, puis la tester
+#   4. pour un tag de version : créer la release GitHub
+#
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R2 : la production exige l'approbation d'une personne distincte de l'auteur (environnement production)
 #   R5 : image Docker slim, non root (voir Dockerfile), déployée par digest
 #   R7 : permissions minimales par job, actions épinglées par SHA, SECRET_KEY dans les secrets d'environnement
 #   R10 : chaque déploiement laisse une trace (journaux Actions, résumé, historique des environnements)
+# ============================================================================
 
 name: CD
 
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
+    tags: ["v*.*.*"]   # ex. v1.2.0 (créé à la main ou par release-please)
 
 # Aucun droit par défaut : chaque job déclare uniquement ce dont il a besoin
 permissions: {}
 
 # Un seul déploiement à la fois par branche/tag, sans annuler celui en cours
+# (interrompre un déploiement pourrait laisser la production à moitié à jour)
 concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # --------------------------------------------------------------------------
+  # JOB 1 : construire l'image Docker et la pousser sur ghcr.io
+  # --------------------------------------------------------------------------
   image:
     name: Image Docker
     runs-on: ubuntu-latest
     permissions:
       contents: read   # lire le code
       packages: write  # pousser l'image sur ghcr.io
+    # Ce job transmet 2 informations aux jobs suivants
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      image: ${{ steps.ref.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}   # ex. 1.2.0 ou sha-abc1234
+      image: ${{ steps.ref.outputs.image }}        # ex. ghcr.io/tarmi95/vincitasks@sha256:...
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
+      # Moteur de build avancé (nécessaire pour le cache GitHub Actions)
       - name: Installer Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
+      # Connexion au registre d'images avec le jeton temporaire de GitHub
+      # (aucun mot de passe écrit dans le fichier)
       - name: Connexion à GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -44,6 +61,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Calcule les étiquettes de l'image :
+      #   type=sha    -> sha-abc1234 (le commit)
+      #   type=semver -> 1.2.0 (seulement sur un tag v1.2.0)
       - name: Calculer les tags
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
@@ -53,6 +73,7 @@ jobs:
             type=sha
             type=semver,pattern={{version}}
 
+      # Construit l'image (avec la version passée au Dockerfile) et la pousse
       - name: Construire et pousser
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -63,23 +84,30 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
+          cache-from: type=gha          # réutilise les couches des builds précédents
           cache-to: type=gha,mode=max
 
+      # Construit l'adresse de l'image PAR DIGEST (empreinte immuable) :
+      # on déploiera exactement l'image construite ici, même si un tag bouge.
+      # La valeur passe par env: (et pas ${{ }} dans le run:) pour éviter l'injection.
       - name: Référence immuable de l'image (par digest)
         id: ref
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
 
+  # --------------------------------------------------------------------------
+  # JOB 2 : déployer en RECETTE (automatique, sans approbation)
+  # --------------------------------------------------------------------------
   deploy-recette:
     name: Déploiement recette
-    needs: image
+    needs: image                 # attend que l'image soit publiée
     runs-on: ubuntu-latest
-    environment: recette
+    environment: recette         # environnement GitHub sans règle de protection
     permissions:
       contents: read  # récupérer les scripts
       packages: read  # tirer l'image depuis ghcr.io
+    # Les sorties du job image passent par des variables d'environnement
     env:
       IMAGE: ${{ needs.image.outputs.image }}
       VERSION: ${{ needs.image.outputs.version }}
@@ -98,12 +126,16 @@ jobs:
       - name: Déployer par digest
         run: bash scripts/deploy.sh recette "$IMAGE"
 
+      # Vérifie que l'application répond avec LA BONNE version
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
 
+  # --------------------------------------------------------------------------
+  # JOB 3 : déployer en PRODUCTION (attend l'approbation du binôme)
+  # --------------------------------------------------------------------------
   deploy-production:
     name: Déploiement production
-    needs: [image, deploy-recette]
+    needs: [image, deploy-recette]   # seulement si la recette a réussi
     runs-on: ubuntu-latest
     environment: production  # approbation obligatoire (R2)
     permissions:
@@ -124,6 +156,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # SECRET_KEY vient des secrets de l'environnement production :
+      # seul ce job (après approbation) peut le lire, et GitHub l'affiche *** dans les logs
       - name: Déployer par digest
         env:
           SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production (R1, R7)
@@ -132,6 +166,7 @@ jobs:
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
 
+      # Écrit un tableau récapitulatif dans la page "Summary" de l'exécution (traçabilité)
       - name: Résumé du déploiement
         env:
           AUTHOR: ${{ github.event.head_commit.author.name || github.actor }}
@@ -148,6 +183,9 @@ jobs:
             echo "| Déclenché par | ${GITHUB_ACTOR} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # --------------------------------------------------------------------------
+  # JOB 4 : créer la release GitHub (uniquement pour un tag vX.Y.Z)
+  # --------------------------------------------------------------------------
   release:
     name: Release GitHub
     # Uniquement pour les tags de version, après la production
@@ -157,6 +195,8 @@ jobs:
     permissions:
       contents: write  # créer la release
     steps:
+      # release-please crée déjà la release : on ne la recrée que si elle n'existe pas
+      # (cas d'un tag posé à la main)
       - name: Créer la release (sauf si release-please l'a déjà créée)
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then

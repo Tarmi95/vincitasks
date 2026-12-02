@@ -1,23 +1,30 @@
+# ============================================================================
+# SÉCURITÉ : DÉTECTION DE SECRETS
+# Cherche des mots de passe, clés et jetons dans le code ET dans tout
+# l'historique Git, avec gitleaks.
+#
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R1 : aucun secret dans le code ni l'historique (gitleaks, historique complet avec fetch-depth: 0)
 #   R4 : analyse de sécurité automatisée à chaque modification (push sur main et chaque PR)
 #   R7 : permissions minimales, actions épinglées par SHA, version de gitleaks figée
 #   R8 : les secrets révoqués ignorés sont listés et justifiés dans .gitleaksignore
+# ============================================================================
 
 name: Sécurité
 
 on:
   push:
-    branches: [main]
+    branches: [main]     # après chaque fusion : analyse les nouveaux commits
   pull_request:
-    branches: [main]
-  workflow_dispatch:  # lancement manuel = scan de TOUT l'historique
+    branches: [main]     # sur chaque PR : analyse les commits de la PR
+  workflow_dispatch:     # lancement manuel (bouton "Run workflow") = scan de TOUT l'historique
 
+# Aucun droit par défaut (R7)
 permissions: {}
 
 jobs:
   secrets:
-    name: Secrets (gitleaks)
+    name: Secrets (gitleaks)   # check obligatoire dans le ruleset de main (R4)
     runs-on: ubuntu-latest
     permissions:
       contents: read       # lire le code et l'historique
@@ -27,8 +34,10 @@ jobs:
         with:
           fetch-depth: 0  # tout l'historique, pas seulement le dernier commit
           persist-credentials: false
+      # gitleaks lit automatiquement le fichier .gitleaksignore à la racine :
+      # les secrets RÉVOQUÉS qui y sont listés ne font plus échouer le job
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # jeton temporaire fourni par GitHub
           GITLEAKS_ENABLE_COMMENTS: false  # pas besoin du droit d'écrire sur les PR
           GITLEAKS_VERSION: 8.30.1  # même version qu'en local : mêmes règles, mêmes résultats

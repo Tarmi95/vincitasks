@@ -1,17 +1,24 @@
+# ============================================================================
+# DEPENDABOT : MISES À JOUR DES DÉPENDANCES
+# Chaque semaine, GitHub vérifie si une nouvelle version existe et ouvre une
+# PR par mise à jour. Les PR passent par la CI et la revue comme les autres.
+#
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R3 : détecter les composants vulnérables ou obsolètes (pip, actions, image Docker)
 #   R2 : chaque mise à jour arrive par PR, relue et testée avant fusion (pas de fusion automatique)
+# ============================================================================
 
-# Dependabot propose chaque semaine des PR de mise à jour des dépendances
 version: 2
 updates:
+  # Bibliothèques Python (requirements.txt et requirements-dev.txt)
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
     commit-message:
-      prefix: chore(deps)
+      prefix: chore(deps)   # préfixe conventionnel : pas de nouvelle version release-please
 
+  # Actions utilisées dans les workflows (met à jour le SHA ET le commentaire de version)
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
@@ -19,6 +26,7 @@ updates:
     commit-message:
       prefix: ci(deps)
 
+  # Image de base du Dockerfile (python:3.12-slim)
   - package-ecosystem: docker
     directory: "/"
     schedule:
