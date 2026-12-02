@@ -606,13 +606,16 @@ La version a été **calculée** à partir des commits et non choisie à la main
 | `.github/workflows/rollback.yml` | R1, R2, R7, R10 |
 | `.github/workflows/security.yml` | R1, R3, R4, R5, R6, R7, R8, R10 |
 | `.github/workflows/release-please.yml` | R2, R7 |
-| `.github/dependabot.yml` | R2, R3 |
+| `.github/dependabot.yml` | R2, R3, R7 |
 | `.github/CODEOWNERS` | R2 |
 | `.pre-commit-config.yaml` | R1 |
 | `.gitleaksignore` | R1, R8 |
-| `Dockerfile` | R5, R7 |
+| `Dockerfile` | R3, R5, R7 |
 | `scripts/deploy.sh` | R7 |
 | `app/config.py` | R1, R7 |
+| `.trivyignore` | R3, R8 |
+| `app/routes.py`, `wsgi.py` | R4 |
+| `tests/test_security.py` | R4 |
 
 En plus des références PSSI, chaque fichier de configuration est **commenté bloc par bloc** (rôle du fichier, déclencheurs, rôle de chaque job et de chaque option importante) : un nouvel arrivant dans l'équipe, ou un auditeur, comprend ce que fait le pipeline sans connaître GitHub Actions. Ces commentaires ne changent rien au fonctionnement : le contenu interprété des fichiers a été comparé avant et après, il est identique.
 
@@ -1125,5 +1128,122 @@ Les deux tests sur `wsgi.py` **analysent le code sans le lancer** (module `ast` 
 | Bandit (sévérité moyenne et plus) | ❌ 3 failles | ✅ attendu en CI : 0 faille |
 
 Les 9 anciens tests passent toujours : la correction a supprimé les failles **sans changer le comportement normal** de l'application (la recherche `?q=CI` renvoie toujours la bonne tâche).
+
+### Étape 10 · Mettre à jour les dépendances
+
+**Versions retenues** : pour chaque paquet, la version de correctif indiquée par pip-audit en partie B (ou celle proposée par Dependabot quand elle est plus récente).
+
+| Paquet | Avant | Après | Vulnérabilités corrigées | Source de la version |
+|---|---|---|---|---|
+| Flask | 3.0.3 | **3.1.3** | PYSEC-2026-2151 | pip-audit et PR Dependabot |
+| Werkzeug | 3.0.3 | **3.1.9** | 7 (PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312) | pip-audit (la plus haute version de correctif) |
+| Jinja2 | 3.1.4 | **3.1.6** | 3 (PYSEC-2026-1471, -1472, -1475) | pip-audit |
+| requests | 2.31.0 | **2.34.2** | 3 (PYSEC-2026-1872, -1873, -2275) | PR Dependabot (≥ 2.33.0 demandé par pip-audit) |
+| gunicorn | 22.0.0 | 22.0.0 | — | Inchangé : aucune vulnérabilité signalée, on ne change pas ce qui n'a pas besoin de l'être |
+| PyYAML | 6.0.2 | 6.0.2 | — | Inchangé |
+
+**Pourquoi la PR Dependabot flask 3.1.3 échouait (étape 6)** : elle ne modifiait **que** Flask. Or Flask 3.1 exige Werkzeug 3.1 ou plus, et `requirements.txt` épinglait Werkzeug en 3.0.3 : l'installation était impossible. Dependabot met à jour un paquet à la fois ; ici, il fallait mettre à jour **ensemble** Flask et ses dépendances épinglées (Werkzeug, Jinja2). C'est pour ça qu'un humain doit relire ces PR et que pip-audit est utile : il voit aussi les dépendances **indirectes** que Dependabot ne propose pas.
+
+**Vérifications**
+
+| Vérification | Où | Résultat |
+|---|---|---|
+| Installation des nouvelles versions | Poste local (`pip install -r requirements-dev.txt`) | ✅ sans conflit |
+| Tests (16) | Poste local, puis CI Python 3.11 et 3.12 | ✅ 16 passed |
+| pip-audit | CI, job `SCA (pip-audit + Trivy)` | ✅ aucune vulnérabilité connue |
+| Trivy (fichiers du dépôt) | CI, job `SCA` | ✅ |
+
+![pytest après mise à jour des dépendances : 16 passed](captures/j3-etape10-pytest-deps.png)
+
+**Les deux autres corrections de la partie B**
+
+| Problème (partie B) | Correction | Fichier |
+|---|---|---|
+| CVE-2026-124851 (`HIGH`) dans `libzstd1` de l'image | `apt-get update && apt-get upgrade -y` dans l'image finale, puis suppression du cache apt : on applique les correctifs Debian publiés **après** la construction de l'image de base `python:3.12-slim` | `Dockerfile` |
+| 3 alertes Semgrep `dependabot-missing-cooldown` | `cooldown: default-days: 7` sur pip, github-actions et docker : Dependabot attend 7 jours avant de proposer une version toute neuve. Une version piégée (comme lors de l'incident trivy-action de mars 2026) est en général repérée et retirée dans ce délai | `.github/dependabot.yml` |
+
+**Résultat sur la PR `fix/securite` (#35)** : **les 9 checks sont verts**, dont les **7 obligatoires**. Le bouton *Merge pull request* redevient vert. Semgrep indique *« No new alerts in code changed by this pull request »*.
+
+![PR fix/securite : tous les checks passent](captures/j3-etape10-pr-checks-verts.png)
+
+| Check | Partie B (PR #33) | Partie C (PR #35) |
+|---|---|---|
+| `Bandit` | ❌ 3 failles | ✅ |
+| `SCA (pip-audit + Trivy)` | ❌ 14 vulnérabilités | ✅ |
+| `Image (Trivy + SBOM)` | ❌ 1 CVE `HIGH` | ✅ |
+| `SAST (Semgrep)` | 6 alertes | ✅ aucune nouvelle alerte |
+| Lint, Tests ×2, Secrets | ✅ | ✅ |
+| **Fusion possible** | Non (une fois les checks obligatoires) | **Oui** |
+
+### Étape 11 · Documenter une exception (`.trivyignore`)
+
+Après l'étape 10, **aucune vulnérabilité réelle ne reste sans correctif** : il n'y a rien à ignorer. Comme le demande le TP, `.trivyignore` contient donc une exception **fictive**, commentée, pour démontrer le format :
+
+```text
+# Identifiant   : CVE-0000-00001 (fictif)
+# Composant     : libexemple1 1.2.3 (paquet Debian de l'image de base)
+# Justification : faille dans une fonction d'export que VinciTasks n'appelle
+#                 jamais ; le correctif Debian n'est pas encore publié.
+# Mesure        : surveillance hebdomadaire (scan du lundi) ; mise à jour de
+#                 l'image dès la publication du correctif.
+# Validé par    : RSSI VinciTasks (validation fictive, exercice pédagogique)
+# Créée le      : 2026-12-02
+# Expire le     : 2027-01-01 (30 jours, règle R8)
+CVE-0000-00001 exp:2027-01-01
+```
+
+| Élément exigé (R8) | Où dans le fichier |
+|---|---|
+| Identifiant | `CVE-0000-00001`, volontairement inexistant : l'exception n'ignore **rien de réel** |
+| Justification | Pourquoi on ne peut pas corriger, et pourquoi le risque est acceptable |
+| Mesure compensatoire | Ce qui réduit le risque en attendant (ce n'est pas exigé, mais une dérogation sans mesure n'est qu'un oubli daté) |
+| Validé par | Le RSSI : c'est lui qui accepte le risque, pas le développeur |
+| Date d'expiration ≤ 30 jours | `exp:2027-01-01` : **Trivy réactive l'alerte tout seul** à cette date. La règle des 30 jours est appliquée par l'outil, pas par la mémoire de l'équipe |
+
+Trivy lit `.trivyignore` automatiquement : le fichier s'applique aux deux scans (`fs` dans le job SCA, `image` dans le job Image).
+
+**Comparaison avec `.gitleaksignore` (partie A)** : les deux fichiers documentent une dérogation (R8), mais seul `.trivyignore` a une **expiration automatique**. Pour `.gitleaksignore`, l'échéance est seulement écrite en commentaire et doit être vérifiée à la main : c'est une limite relevée dans la matrice ci-dessous.
+
+### Étape 12 · Matrice de conformité PSSI (état final du Jour 3)
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+|---|---|---|---|---|
+| **R1** · Aucun secret dans le code ni l'historique ; révocation sous 24 h | gitleaks sur **tout l'historique** (`fetch-depth: 0`) ; hook pre-commit gitleaks ; *Secret Protection* et *Push protection* GitHub | `security.yml` › `Secrets (gitleaks)` (PR, push, chaque lundi), **check obligatoire** ; poste du développeur (pre-commit) ; GitHub (au moment du push) | Journal du job ; check vert sur chaque PR ; `.gitleaksignore` justifié ; push refusé (capture partie A) | La **révocation sous 24 h** n'est pas automatisée : elle dépend de la procédure (étape 2). Le hook pre-commit se contourne (`--no-verify`) : la CI rattrape. Les secrets révoqués restent dans l'historique (dérogation R8) |
+| **R2** · Revue par une autre personne, approbation tracée avant déploiement | Ruleset : PR obligatoire, 1 approbation, revue des CODEOWNERS, checks à jour ; environnement `production` avec *Required reviewers* et *Prevent self-review*, sans contournement admin | Ruleset de `main` ; `cd.yml` et `rollback.yml` (environnement `production`) | Historique des PR et des approbations ; journal des déploiements (qui a approuvé, quand) | L'outil prouve **qu'une** approbation a eu lieu, pas que la revue a été sérieuse. À deux dans l'équipe, le binôme approuve toujours le même collègue |
+| **R3** · Pas de vulnérabilité haute ou critique corrigeable en production | pip-audit (toutes les vulnérabilités connues) ; Trivy `fs` et `image` (`HIGH`, `CRITICAL`, avec correctif) ; Dependabot (cooldown 7 jours) ; analyse **chaque lundi** | `security.yml` › `SCA` et `Image`, **checks obligatoires** ; `dependabot.yml` | Journaux pip-audit et Trivy ; PR Dependabot ; `.trivyignore` | Entre deux analyses, une CVE peut exister jusqu'à 7 jours sans être vue. L'**image déjà en production** n'est pas re-scannée (le scan du lundi porte sur `main`). `requirements-dev.txt` (pytest, ruff) n'est pas audité : ces outils ne sont pas livrés, mais tournent dans la CI |
+| **R4** · Analyse du code à chaque modification, bloquante dès la sévérité moyenne | Bandit (`--severity-level medium`) **bloquant** ; Semgrep (`p/python`, `p/owasp-top-ten`) ; tests de non-régression de sécurité | `security.yml` › `Bandit` (**obligatoire**) et `SAST` ; `ci.yml` › `Tests` (**obligatoire**) | Journal Bandit ; alertes dans *Security › Code scanning* (SARIF) ; `tests/test_security.py` | Semgrep n'est **pas bloquant** (choix du TP) : ses alertes doivent être triées à la main. Bandit n'analyse que `app/` et `wsgi.py`. Un `# nosec` peut masquer une alerte : à surveiller en revue (R2) |
+| **R5** · Image minimale, sans root, analysée avant publication | Image `python:3.12-slim`, multi-stage, `USER 10001`, correctifs Debian appliqués ; scan Trivy de l'image | `Dockerfile` ; `security.yml` › `Image` (**obligatoire**) | Journal Trivy ; `Dockerfile` | 🟡 **Partiellement couverte.** Le scan a lieu sur la PR, mais `cd.yml` **reconstruit** l'image après la fusion et la publie sur GHCR **sans la scanner**. Entre les deux builds, l'image peut changer (nouveaux paquets Debian). **Proposition** : dans `cd.yml`, construire l'image, la scanner avec Trivy, et ne la pousser vers GHCR que si le scan passe |
+| **R6** · SBOM produit et conservé pour chaque version livrée | SBOM CycloneDX généré par Trivy à chaque exécution | `security.yml` › `Image` (artefact `sbom-cyclonedx`) | Artefact téléchargeable depuis le run (2ᵉ artefact du run #39) | 🟡 **Partiellement couverte.** Le SBOM décrit l'image construite **dans le job de scan**, pas l'image **publiée** par `cd.yml`, et il expire après **90 jours**, alors que la règle demande de le conserver pour chaque version livrée. **Proposition** : générer le SBOM dans `cd.yml` et le joindre à la *Release* GitHub (conservée sans limite) ou l'attacher à l'image dans GHCR (`actions/attest-sbom`) |
+| **R7** · Moindre privilège ; secrets dans un gestionnaire dédié | `permissions: {}` par défaut et droits job par job ; actions épinglées par SHA ; `persist-credentials: false` ; Trivy épinglé (action et binaire) | Tous les workflows ; secrets GitHub (`production`) ; jeton release-please limité à un dépôt | Fichiers de workflow (revus en PR) ; Settings › Secrets | Le jeton release-please est un PAT **lié à un compte personnel** : sa rotation est manuelle. GitHub Secrets convient pour ce projet, mais ce n'est pas un coffre centralisé (type Vault) avec journal d'accès |
+| **R8** · Dérogation justifiée, validée par le RSSI, 30 jours maximum | `.trivyignore` : expiration **automatique** (`exp:`) ; `.gitleaksignore` : empreintes justifiées et datées | Lus automatiquement par Trivy et gitleaks dans `security.yml` | Les deux fichiers, versionnés et relus en PR | La **validation du RSSI est déclarative** (un nom en commentaire) : rien n'empêche techniquement de l'écrire sans son accord. `.gitleaksignore` n'expire pas tout seul. **Proposition** : ajouter le RSSI comme CODEOWNER de ces deux fichiers, pour que son approbation soit **obligatoire** sur toute PR qui les modifie |
+| **R9** · Tests de sécurité dynamiques en recette avant la production | — | — | — | ❌ **Non couverte.** Les analyses actuelles sont **statiques** (code, dépendances, image) : aucune n'attaque l'application en fonctionnement. **Proposition** (Jour 4) : dans `cd.yml`, entre `deploy-recette` et `deploy-production`, un job DAST (par exemple OWASP ZAP *baseline*) qui teste l'application déployée en recette, et dont dépend (`needs`) le déploiement en production |
+| **R10** · Journaux et preuves conservés au moins 90 jours | Conservation des journaux et artefacts GitHub Actions ; alertes *Code scanning* ; historique des déploiements | GitHub (Settings › Actions › *Artifact and log retention*) ; `upload-artifact` avec `retention-days: 90` | Onglet Actions ; *Code scanning* ; Environments | 90 jours est **exactement le minimum** : si quelqu'un réduit la durée dans les réglages, la règle n'est plus respectée, et aucun contrôle ne le détecte. Les preuves ne sont stockées que chez GitHub. **Proposition** : exporter les preuves de chaque version (SBOM, rapports) dans la *Release*, conservée sans limite |
+
+**Synthèse**
+
+| | Règles | Nombre |
+|---|---|---|
+| ✅ Couvertes par un contrôle automatisé bloquant ou par la configuration | R1, R2, R3, R4, R7, R8, R10 | 7 |
+| 🟡 Partiellement couvertes | R5 (scan avant publication), R6 (SBOM par version livrée) | 2 |
+| ❌ Non couverte | R9 (DAST) → Jour 4 | 1 |
+
+**Évolution sur le Jour 3**
+
+| Règle | Début du Jour 3 | Fin de la partie A | Fin de la partie B | **Fin de la partie C** |
+|---|---|---|---|---|
+| R1 | ❌ secrets dans le code | ✅ | ✅ | ✅ |
+| R2 | ✅ | ✅ | ✅ | ✅ |
+| R3 | ❌ | 🟡 Dependabot | 🟡 détecté | ✅ **corrigé et bloquant** |
+| R4 | ❌ | 🟡 secrets seulement | 🟡 détecté | ✅ **corrigé, bloquant, tests** |
+| R5 | 🟡 | 🟡 | 🟡 | 🟡 scan hors `cd.yml` |
+| R6 | ❌ | ❌ | ✅ SBOM | 🟡 limite « par version livrée » identifiée |
+| R7 | 🟡 | ✅ | ✅ | ✅ |
+| R8 | ❌ | ✅ | ✅ | ✅ |
+| R9 | ❌ | ❌ | ❌ | ❌ Jour 4 |
+| R10 | 🟡 | ✅ | ✅ | ✅ |
+
+R6 passe de ✅ à 🟡 entre les parties B et C : ce n'est pas une régression du pipeline, mais une **analyse plus précise** de la règle. Un SBOM existe bien, mais la règle exige qu'il soit conservé **pour chaque version livrée**, ce que 90 jours d'artefact ne garantissent pas.
+
+**Mise à jour de la traçabilité** : `security.yml` référence R1, R3, R4, R5, R6, R7, R8, R10 ; `.trivyignore` référence R3 et R8 ; `dependabot.yml` référence R2, R3 et R7 ; `tests/test_security.py` et `app/routes.py` appliquent R4.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
