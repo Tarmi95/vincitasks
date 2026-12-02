@@ -1,0 +1,12 @@
+# Vérifications lancées automatiquement avant chaque commit.
+# Installation : pip install pre-commit, puis pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      # gitleaks-system utilise le gitleaks installé sur le poste (winget install gitleaks)
+      - id: gitleaks-system
+        # Indispensable : la définition officielle de gitleaks-system oublie cette option.
+        # Sans elle, pre-commit ajoute les noms de fichiers à la commande, gitleaks les prend
+        # pour le chemin du dépôt à analyser... et ne trouve rien.
+        pass_filenames: false
