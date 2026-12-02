@@ -979,9 +979,70 @@ L'avertissement `dependabot-missing-cooldown` concerne la **chaîne d'approvisio
 
 #### Rendre les nouveaux checks obligatoires
 
-Après la fusion de cette PR, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` sont ajoutés aux checks obligatoires du ruleset de `main`, à côté de `Secrets (gitleaks)` (déjà présent depuis la partie A). `SAST (Semgrep)` n'est **pas** rendu obligatoire, car il n'est pas bloquant.
+Après la fusion de la PR #33, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` ont été ajoutés aux checks obligatoires du ruleset de `main`. Le ruleset exige maintenant **7 checks** :
 
-**Ordre volontaire** : rendre ces checks obligatoires **avant** de fusionner la PR aurait bloqué la PR elle-même, et toutes les suivantes, y compris celles qui ne modifient que le rapport. On fusionne d'abord le pipeline, puis on active la barrière. Conséquence assumée : **plus aucune PR ne pourra être fusionnée tant que les failles ne sont pas corrigées** (partie C). C'est le comportement voulu par R4.
+| Check obligatoire | Workflow | Depuis | Règle PSSI |
+|---|---|---|---|
+| `Lint (ruff)` | `ci.yml` | Jour 1 | R2 |
+| `Tests (Python 3.11)` | `ci.yml` | Jour 1 | R2 |
+| `Tests (Python 3.12)` | `ci.yml` | Jour 1 | R2 |
+| `Secrets (gitleaks)` | `security.yml` | Jour 3, partie A | R1, R4 |
+| `Bandit` | `security.yml` | **Jour 3, partie B** | R4 |
+| `SCA (pip-audit + Trivy)` | `security.yml` | **Jour 3, partie B** | R3 |
+| `Image (Trivy + SBOM)` | `security.yml` | **Jour 3, partie B** | R5 |
+
+`SAST (Semgrep)` n'est volontairement **pas** obligatoire : le TP le demande non bloquant, ses alertes se trient dans *Code scanning*. Les trois failles qu'il signale sont de toute façon bloquées par `Bandit`.
+
+![Les 7 checks obligatoires du ruleset de main](captures/j3-etape8-checks-obligatoires.png)
+
+#### Exécution manuelle sur `main` : le pipeline échoue (résultat attendu)
+
+Lancement à la main (*Actions › Sécurité › Run workflow*, déclencheur `workflow_dispatch`) sur `main`, au commit `a1c7708` (fusion de la PR #33). Run **#39** : statut **Failure** en 46 s.
+
+![Run #39 sur main : Bandit, SCA et Image en échec](captures/j3-etape8-run-main-echec.png)
+
+| Job | Résultat | Pourquoi | Bloque une PR ? |
+|---|---|---|---|
+| `Secrets (gitleaks)` | ✅ Succès | Aucun secret actif : les secrets d'origine ont été retirés (partie A), les anciens sont justifiés dans `.gitleaksignore` | Oui, s'il échouait |
+| `SAST (Semgrep)` | ✅ Succès | Semgrep **trouve** 6 alertes, mais le job ne fait que les envoyer dans *Code scanning* : il n'est jamais rouge | Non (rapport) |
+| `Bandit` | ❌ Échec | 3 failles de sévérité moyenne : B104, B608, B506 | **Oui** |
+| `SCA (pip-audit + Trivy)` | ❌ Échec | pip-audit : 14 vulnérabilités dans flask, werkzeug, jinja2, requests | **Oui** |
+| `Image (Trivy + SBOM)` | ❌ Échec | CVE-2026-124851 (`HIGH`) dans `libzstd1` | **Oui** |
+
+**Artefacts : 2.** Le SBOM (`sbom-cyclonedx`) est bien produit, **même si le scan de l'image échoue** : l'inventaire de ce qui a été construit existe pour chaque exécution (R6).
+
+**Pourquoi c'est le bon résultat** : le TP demande que le workflow échoue sur le code actuel. Un pipeline de sécurité qui serait vert sur un code contenant une injection SQL ne servirait à rien. Ici, il fait exactement son travail : il **refuse** ce qui ne respecte pas la PSSI.
+
+**Conséquence** : `main` est maintenant **protégée par 7 barrières**. Tant que les 3 jobs sont rouges, **aucune PR ne peut être fusionnée**, même approuvée, même si elle ne touche que la documentation. C'est voulu : la prochaine PR fusionnée sera obligatoirement celle qui corrige les failles (partie C).
+
+| Avant la partie B | Après la partie B |
+|---|---|
+| Une injection SQL pouvait être fusionnée si le lint et les tests passaient | Bloquée par `Bandit` |
+| Une dépendance vulnérable passait inaperçue | Bloquée par `SCA` |
+| Une image avec une CVE `HIGH` pouvait être livrée | Bloquée par `Image` |
+| Aucun inventaire de l'image | SBOM conservé 90 jours à chaque exécution |
+| Une CVE publiée un week-end n'était vue qu'au prochain commit | Analyse automatique **chaque lundi** |
+
+#### Difficulté rencontrée : l'ordre « fusionner, puis rendre obligatoire »
+
+Les 3 nouveaux checks ont d'abord été rendus obligatoires **avant** la fusion de la PR #33. Résultat : la PR qui **ajoutait** le pipeline était bloquée par ce même pipeline (ses 3 jobs étaient rouges, comme prévu).
+
+| # | Action | Effet |
+|---|---|---|
+| 1 | Ajout de `Bandit`, `SCA`, `Image` aux checks obligatoires | La PR #33 devient **non fusionnable** |
+| 2 | *Run workflow* sur `main` (run #37) | Un seul job (`Secrets`) : `main` contenait encore **l'ancien** `security.yml`, la PR n'étant pas fusionnée |
+| 3 | Retrait temporaire des 3 checks du ruleset | La PR #33 redevient fusionnable (les checks rouges sont seulement informatifs) |
+| 4 | Fusion de la PR #33 | `main` contient le nouveau `security.yml` |
+| 5 | Remise des 3 checks obligatoires | Barrière active |
+| 6 | *Run workflow* sur `main` (run #39) | 5 jobs, 3 en échec : résultat attendu ✅ |
+
+![PR #33 fusionnable une fois les 3 checks retirés](captures/j3-etape8-pr33-fusionnable.png)
+
+**Ce que j'en retiens** :
+
+- **Un check obligatoire ne s'active que quand il peut passer.** On introduit d'abord le contrôle (en simple information), on vérifie ce qu'il remonte, puis on le rend bloquant. Sinon on bloque toute l'équipe d'un coup.
+- **`workflow_dispatch` exécute le workflow tel qu'il est sur la branche choisie.** Lancer le workflow sur `main` avant la fusion fait tourner l'ancienne version : il faut vérifier le commit affiché dans le résumé (`367c1da` au lieu de `a1c7708`).
+- **Le retrait temporaire était le bon choix**, plutôt que d'ajouter un contournement (*bypass*) pour l'administrateur : le ruleset n'a pas de bypass (R2), et en créer un pour aller plus vite aurait affaibli la protection pour tout le monde.
 
 ### Matrice de conformité (état à la fin de la partie B)
 
