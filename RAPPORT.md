@@ -979,9 +979,84 @@ L'avertissement `dependabot-missing-cooldown` concerne la **chaîne d'approvisio
 
 #### Rendre les nouveaux checks obligatoires
 
-Après la fusion de cette PR, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` sont ajoutés aux checks obligatoires du ruleset de `main`, à côté de `Secrets (gitleaks)` (déjà présent depuis la partie A). `SAST (Semgrep)` n'est **pas** rendu obligatoire, car il n'est pas bloquant.
+Après la fusion de la PR #33, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` ont été ajoutés aux checks obligatoires du ruleset de `main`. Le ruleset exige maintenant **7 checks** :
 
-**Ordre volontaire** : rendre ces checks obligatoires **avant** de fusionner la PR aurait bloqué la PR elle-même, et toutes les suivantes, y compris celles qui ne modifient que le rapport. On fusionne d'abord le pipeline, puis on active la barrière. Conséquence assumée : **plus aucune PR ne pourra être fusionnée tant que les failles ne sont pas corrigées** (partie C). C'est le comportement voulu par R4.
+| Check obligatoire | Workflow | Depuis | Règle PSSI |
+|---|---|---|---|
+| `Lint (ruff)` | `ci.yml` | Jour 1 | R2 |
+| `Tests (Python 3.11)` | `ci.yml` | Jour 1 | R2 |
+| `Tests (Python 3.12)` | `ci.yml` | Jour 1 | R2 |
+| `Secrets (gitleaks)` | `security.yml` | Jour 3, partie A | R1, R4 |
+| `Bandit` | `security.yml` | **Jour 3, partie B** | R4 |
+| `SCA (pip-audit + Trivy)` | `security.yml` | **Jour 3, partie B** | R3 |
+| `Image (Trivy + SBOM)` | `security.yml` | **Jour 3, partie B** | R5 |
+
+`SAST (Semgrep)` n'est volontairement **pas** obligatoire : le TP le demande non bloquant, ses alertes se trient dans *Code scanning*. Les trois failles qu'il signale sont de toute façon bloquées par `Bandit`.
+
+![Les 7 checks obligatoires du ruleset de main](captures/j3-etape8-checks-obligatoires.png)
+
+#### Exécution manuelle sur `main` : le pipeline échoue (résultat attendu)
+
+Lancement à la main (*Actions › Sécurité › Run workflow*, déclencheur `workflow_dispatch`) sur `main`, au commit `a1c7708` (fusion de la PR #33). Run **#39** : statut **Failure** en 46 s.
+
+![Run #39 sur main : Bandit, SCA et Image en échec](captures/j3-etape8-run-main-echec.png)
+
+| Job | Résultat | Pourquoi | Bloque une PR ? |
+|---|---|---|---|
+| `Secrets (gitleaks)` | ✅ Succès | Aucun secret actif : les secrets d'origine ont été retirés (partie A), les anciens sont justifiés dans `.gitleaksignore` | Oui, s'il échouait |
+| `SAST (Semgrep)` | ✅ Succès | Semgrep **trouve** 6 alertes, mais le job ne fait que les envoyer dans *Code scanning* : il n'est jamais rouge | Non (rapport) |
+| `Bandit` | ❌ Échec | 3 failles de sévérité moyenne : B104, B608, B506 | **Oui** |
+| `SCA (pip-audit + Trivy)` | ❌ Échec | pip-audit : 14 vulnérabilités dans flask, werkzeug, jinja2, requests | **Oui** |
+| `Image (Trivy + SBOM)` | ❌ Échec | CVE-2026-124851 (`HIGH`) dans `libzstd1` | **Oui** |
+
+**Artefacts : 2.** Le SBOM (`sbom-cyclonedx`) est bien produit, **même si le scan de l'image échoue** : l'inventaire de ce qui a été construit existe pour chaque exécution (R6).
+
+**Pourquoi c'est le bon résultat** : le TP demande que le workflow échoue sur le code actuel. Un pipeline de sécurité qui serait vert sur un code contenant une injection SQL ne servirait à rien. Ici, il fait exactement son travail : il **refuse** ce qui ne respecte pas la PSSI.
+
+**Conséquence** : `main` est maintenant **protégée par 7 barrières**. Tant que les 3 jobs sont rouges, **aucune PR ne peut être fusionnée**, même approuvée, même si elle ne touche que la documentation. C'est voulu : la prochaine PR fusionnée sera obligatoirement celle qui corrige les failles (partie C).
+
+**Preuve** : la PR `docs/rapport-etape8`, qui ne modifie **que le rapport**, est approuvée mais **ne peut pas être fusionnée** : les 3 checks rouges portent désormais le badge *Required*, le bouton *Merge pull request* est grisé et GitHub affiche *« Merging is blocked due to failing merge requirements »*.
+
+![PR de documentation bloquée par les checks de sécurité obligatoires](captures/j3-etape8-pr-rapport-bloquee.png)
+
+| | PR #33 (avant de rendre les checks obligatoires) | PR `docs/rapport-etape8` (après) |
+|---|---|---|
+| Bandit, SCA, Image | ❌ rouges | ❌ rouges |
+| Badge *Required* sur ces checks | Non | **Oui** |
+| Approbation | ✅ | ✅ |
+| Bouton *Merge pull request* | Cliquable | **Grisé** |
+| Fusion possible | Oui | **Non** |
+
+Mêmes checks rouges, même approbation : la seule différence est le ruleset. C'est lui qui transforme un rapport d'analyse en **barrière**.
+
+| Avant la partie B | Après la partie B |
+|---|---|
+| Une injection SQL pouvait être fusionnée si le lint et les tests passaient | Bloquée par `Bandit` |
+| Une dépendance vulnérable passait inaperçue | Bloquée par `SCA` |
+| Une image avec une CVE `HIGH` pouvait être livrée | Bloquée par `Image` |
+| Aucun inventaire de l'image | SBOM conservé 90 jours à chaque exécution |
+| Une CVE publiée un week-end n'était vue qu'au prochain commit | Analyse automatique **chaque lundi** |
+
+#### Difficulté rencontrée : l'ordre « fusionner, puis rendre obligatoire »
+
+Les 3 nouveaux checks ont d'abord été rendus obligatoires **avant** la fusion de la PR #33. Résultat : la PR qui **ajoutait** le pipeline était bloquée par ce même pipeline (ses 3 jobs étaient rouges, comme prévu).
+
+| # | Action | Effet |
+|---|---|---|
+| 1 | Ajout de `Bandit`, `SCA`, `Image` aux checks obligatoires | La PR #33 devient **non fusionnable** |
+| 2 | *Run workflow* sur `main` (run #37) | Un seul job (`Secrets`) : `main` contenait encore **l'ancien** `security.yml`, la PR n'étant pas fusionnée |
+| 3 | Retrait temporaire des 3 checks du ruleset | La PR #33 redevient fusionnable (les checks rouges sont seulement informatifs) |
+| 4 | Fusion de la PR #33 | `main` contient le nouveau `security.yml` |
+| 5 | Remise des 3 checks obligatoires | Barrière active |
+| 6 | *Run workflow* sur `main` (run #39) | 5 jobs, 3 en échec : résultat attendu ✅ |
+
+![PR #33 fusionnable une fois les 3 checks retirés](captures/j3-etape8-pr33-fusionnable.png)
+
+**Ce que j'en retiens** :
+
+- **Un check obligatoire ne s'active que quand il peut passer.** On introduit d'abord le contrôle (en simple information), on vérifie ce qu'il remonte, puis on le rend bloquant. Sinon on bloque toute l'équipe d'un coup.
+- **`workflow_dispatch` exécute le workflow tel qu'il est sur la branche choisie.** Lancer le workflow sur `main` avant la fusion fait tourner l'ancienne version : il faut vérifier le commit affiché dans le résumé (`367c1da` au lieu de `a1c7708`).
+- **Le retrait temporaire était le bon choix**, plutôt que d'ajouter un contournement (*bypass*) pour l'administrateur : le ruleset n'a pas de bypass (R2), et en créer un pour aller plus vite aurait affaibli la protection pour tout le monde.
 
 ### Matrice de conformité (état à la fin de la partie B)
 
@@ -999,5 +1074,56 @@ Après la fusion de cette PR, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Tri
 | **R10** | ✅ | ✅ | Rapports SARIF dans *Code scanning*, SBOM conservé en artefact |
 
 ---
+
+## TP 3C · Remédiation, non-régression et conformité
+
+### Étape 9 · Corriger le code (tests d'abord)
+
+**Méthode suivie** (*test-driven*) : sur la branche `fix/securite`, chaque faille est d'abord **reproduite par un test**. On constate que le test échoue sur l'ancien code, puis on corrige, et on constate qu'il passe. L'historique Git le prouve : les tests ont été commités **seuls**, avant la correction (`238c63c test: tests de non-regression securite (echouent avant correction)`).
+
+Pourquoi cet ordre ? Un test écrit après la correction peut passer « par accident » sans jamais avoir vérifié la faille. Un test qu'on a vu **échouer** prouve qu'il détecte réellement le problème. Ensuite, si quelqu'un réintroduit la faille, le test redevient rouge et la CI bloque la PR (`Tests` est un check obligatoire) : c'est la **non-régression**.
+
+**Les tests ajoutés** (`tests/test_security.py`)
+
+| Faille (partie B) | Test | Vérification | Avant correction |
+|---|---|---|---|
+| Injection SQL<br>B608 · `routes.py:71` | `test_recherche_injection_sql_ne_renvoie_rien` | `?q=' OR '1'='1` ne renvoie **aucune** tâche | ❌ renvoie **toutes** les tâches |
+| | `test_recherche_avec_apostrophe_fonctionne` | Chercher `l'API` fonctionne | ❌ erreur SQL (`near "API": syntax error`) → 500 |
+| YAML dangereux<br>B506 · `routes.py:79` | `test_import_yaml_refuse_objet_python` | `!!python/object/apply:os.system` → **400** | ❌ 201, et **la commande est exécutée** |
+| | `test_import_yaml_refuse_document_qui_n_est_pas_une_liste` | Un document qui n'est pas une liste → 400 | ❌ 201 |
+| | `test_import_yaml_valide_fonctionne_toujours` | Un import normal fonctionne toujours | ✅ (garde-fou : la correction ne doit rien casser) |
+| Serveur de dev exposé<br>B104 · `wsgi.py:6` | `test_serveur_dev_sans_debug` | Pas de `debug=True` dans `app.run` | ❌ |
+| | `test_serveur_dev_pas_sur_toutes_les_interfaces` | Pas d'écoute sur `0.0.0.0` | ❌ |
+
+Les deux tests sur `wsgi.py` **analysent le code sans le lancer** (module `ast` de Python) : démarrer un serveur dans un test serait lent et fragile.
+
+#### Résultat avant correction : 6 échecs, 1 succès
+
+![pytest avant correction : 6 FAILED, 1 PASSED](captures/j3-etape9-tests-rouge.png)
+
+**Observation importante** : dans la section *Captured stdout* du test YAML apparaît le texte `vincitasks-test-securite`. Il a été affiché par la commande `echo` contenue dans le document YAML : **le serveur a réellement exécuté une commande système envoyée par le client**. La charge utile du test est volontairement inoffensive, mais un attaquant aurait pu envoyer n'importe quelle commande (lire `SECRET_KEY`, installer une porte dérobée…). La faille B506 n'était pas théorique.
+
+#### Les corrections
+
+| Faille | Avant | Après | Pourquoi c'est sûr |
+|---|---|---|---|
+| **Injection SQL** (B608) | `"... LIKE '%" + q + "%'"` : la saisie est **collée** dans le SQL | `execute("... LIKE ?", (f"%{q}%",))` : **requête paramétrée** | SQLite reçoit la saisie comme une **valeur**, jamais comme du code SQL. `' OR '1'='1` est cherché comme du texte : aucun titre ne le contient |
+| **YAML dangereux** (B506) | `yaml.load(..., Loader=yaml.Loader)` | `yaml.safe_load(...)` + refus (400) si erreur ou si ce n'est pas une liste | `safe_load` ne crée que des types simples (texte, nombres, listes). Une balise `!!python/...` lève une erreur au lieu d'exécuter du code. Le contrôle du type rejette aussi les documents inattendus |
+| **Serveur exposé** (B104) | `app.run(host="0.0.0.0", port=8000, debug=True)` | `app.run(host=os.environ.get("VINCITASKS_HOST", "127.0.0.1"), port=8000)` | Par défaut, écoute **seulement en local**. Plus de mode debug, dont la console web permet d'exécuter du code Python à distance |
+
+**Remarque sur `0.0.0.0`** : le `Dockerfile` lance toujours `gunicorn -b 0.0.0.0:8000`, et c'est normal. Dans un conteneur, écouter sur toutes les interfaces est **nécessaire** pour que le port publié (`-p 8000:8000`) fonctionne, et l'isolation est assurée par Docker. La faille concernait le **serveur de développement** Flask, lancé directement sur le poste du développeur, et en mode debug.
+
+#### Résultat après correction
+
+![pytest après correction : 16 PASSED, ruff OK](captures/j3-etape9-tests-vert.png)
+
+| | Avant correction | Après correction |
+|---|---|---|
+| Tests de sécurité (`test_security.py`) | 1 / 7 ✅ | **7 / 7** ✅ |
+| Tests fonctionnels (`test_tasks.py`) | 9 / 9 ✅ | **9 / 9** ✅ (aucune régression) |
+| `ruff check` | ✅ | ✅ |
+| Bandit (sévérité moyenne et plus) | ❌ 3 failles | ✅ attendu en CI : 0 faille |
+
+Les 9 anciens tests passent toujours : la correction a supprimé les failles **sans changer le comportement normal** de l'application (la recherche `?q=CI` renvoie toujours la bonne tâche).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline

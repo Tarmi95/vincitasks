@@ -20,6 +20,14 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 # ---------- Étape 2 : image finale (ne garde que le résultat) ----------
 FROM python:3.12-slim
 
+# Correctifs de sécurité Debian publiés APRÈS la construction de l'image de base
+# (Jour 3, étape 10 : corrige CVE-2026-124851 dans libzstd1, signalée par Trivy).
+# PSSI R3 / R5 : pas de vulnérabilité haute corrigeable dans l'image livrée.
+# On vide le cache apt ensuite pour garder une image minimale.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+
 # ARG : existe seulement pendant le build (--build-arg APP_VERSION=...)
 # ENV : existe quand le conteneur tourne (l'app lit APP_VERSION pour /health)
 ARG APP_VERSION=0.0.0-dev
