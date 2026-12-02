@@ -585,13 +585,17 @@ La version a été **calculée** à partir des commits et non choisie à la main
 | **R1** | ✅ Conforme, avec dérogation | Secrets retirés du code ; gitleaks en CI (historique complet), en pre-commit et *Push protection* GitHub ; procédure de révocation rédigée | `app/config.py`, `security.yml`, `.pre-commit-config.yaml`, Settings › Advanced Security | Les secrets révoqués restent dans l'historique : dérogation R8 |
 | **R2** | ✅ Conforme | Ruleset : PR obligatoire, 1 approbation, revue des CODEOWNERS ; environnement `production` avec *Required reviewers* et *Prevent self-review* | Ruleset de `main`, `CODEOWNERS`, `cd.yml`, `rollback.yml` | — |
 | **R3** | 🟡 Partiel | Dependabot surveille chaque semaine pip, les actions et l'image Docker | `.github/dependabot.yml`, PR Dependabot | Analyse des vulnérabilités connues (pip-audit, scan d'image) et traitement des PR : **partie B** |
-| **R4** | 🟡 Partiel | Analyse de secrets automatisée à chaque PR et chaque push | `security.yml` (job `Secrets (gitleaks)`) | Analyse du **code** (bandit, SAST) bloquante dès la sévérité moyenne : B104, B608 et B506 sont encore présents → **partie B** ; rendre le check gitleaks obligatoire dans le ruleset |
+| **R4** | 🟡 Partiel | Analyse de secrets automatisée à chaque PR et chaque push, **bloquante** : `Secrets (gitleaks)` fait partie des checks obligatoires du ruleset | `security.yml`, ruleset de `main` (capture ci-dessous) | Analyse du **code** (bandit, SAST) bloquante dès la sévérité moyenne : B104, B608 et B506 sont encore présents → **partie B** |
 | **R5** | 🟡 Partiel | Image `python:3.12-slim`, multi-stage, utilisateur non root (UID 10001) | `Dockerfile` | Analyse de l'image **avant publication** (scan de vulnérabilités) → **partie B** |
 | **R6** | ⏳ À venir | — | — | Générer et conserver un SBOM par version → **partie B ou C** |
 | **R7** | ✅ Conforme | `permissions: {}` partout et droits job par job ; actions épinglées par SHA ; `persist-credentials: false` ; `SECRET_KEY` dans les secrets de l'environnement `production` ; jeton release-please limité au dépôt et à durée courte | Les 5 workflows, Settings › Environments › production | — |
 | **R8** | ✅ Conforme (validation RSSI à obtenir) | Chaque secret révoqué ignoré est listé, justifié et daté | `.gitleaksignore` | Faire valider la dérogation par le RSSI, avec une échéance de 30 jours maximum |
 | **R9** | ⏳ À venir | La recette est déployée automatiquement avant la production (Jour 2) | `cd.yml` (`deploy-recette`) | Tests dynamiques (DAST) sur la recette → **Jour 4** |
 | **R10** | ✅ Conforme | Journaux des exécutions et artefacts conservés par GitHub Actions (90 jours par défaut) ; résumés de déploiement ; historique des environnements | Onglet Actions, Settings › Actions › General (*Artifact and log retention*) | — |
+
+**Analyse de secrets rendue bloquante (R4)** : le check `Secrets (gitleaks)` a été ajouté aux checks obligatoires du ruleset de `main`, à côté du lint et des tests. Une PR qui introduirait un secret ne peut plus être fusionnée, même approuvée :
+
+![Secrets (gitleaks) parmi les checks obligatoires](captures/j3-ruleset-gitleaks-obligatoire.png)
 
 **Traçabilité dans le code** : chaque fichier de configuration indique en commentaire les règles PSSI qu'il applique. Un auditeur peut ainsi partir d'une règle et retrouver le fichier qui la met en œuvre, ou l'inverse.
 
@@ -609,6 +613,8 @@ La version a été **calculée** à partir des commits et non choisie à la main
 | `Dockerfile` | R5, R7 |
 | `scripts/deploy.sh` | R7 |
 | `app/config.py` | R1, R7 |
+
+En plus des références PSSI, chaque fichier de configuration est **commenté bloc par bloc** (rôle du fichier, déclencheurs, rôle de chaque job et de chaque option importante) : un nouvel arrivant dans l'équipe, ou un auditeur, comprend ce que fait le pipeline sans connaître GitHub Actions. Ces commentaires ne changent rien au fonctionnement : le contenu interprété des fichiers a été comparé avant et après, il est identique.
 
 ---
 
@@ -850,5 +856,23 @@ Les préfixes sont **conventionnels** : release-please ne créera pas de nouvell
 | `docker` | `python:3.12-slim` → `3.15-slim` | Changement de version de Python : à tester avec la matrice de la CI |
 
 La plupart sont des **changements de version majeure**, qui peuvent introduire des incompatibilités : chacune doit être relue et testée avant fusion. Les titres utilisent bien les préfixes configurés (`chore(deps)`, `ci(deps)`) : release-please ne crée pas de version pour elles.
+
+**Les alertes ⚠️ dans l'onglet Dependabot** (*Insights › Dependency graph › Dependabot*) : deux écosystèmes affichent un triangle rouge.
+
+![Alertes Dependabot sur requirements-dev.txt et cd.yml](captures/j3-etape6-dependabot-alertes.png)
+
+Le détail des tâches (*Recent update jobs*) donne la cause : **« Dependabot cannot open any more pull requests »**.
+
+![Dependabot a atteint la limite de PR ouvertes](captures/j3-etape6-dependabot-limite.png)
+
+| Écosystème | PR ouvertes | Alerte | Explication |
+|---|---|---|---|
+| `pip` (`requirements-dev.txt`) | 5 (flask, gunicorn, requests, pytest, ruff) | ⚠️ | Limite atteinte : d'autres mises à jour attendent |
+| `github-actions` (`cd.yml`) | 5 (checkout, setup-python, build-push-action, login-action, gitleaks-action) | ⚠️ | Limite atteinte : metadata-action, setup-buildx-action, upload-artifact, release-please-action… attendent |
+| `docker` (`Dockerfile`) | 1 (`python:3.15-slim`) | ✅ | Sous la limite |
+
+Ce n'est **pas une erreur de configuration** : par défaut, Dependabot n'ouvre pas plus de **5 PR à la fois par écosystème** (`open-pull-requests-limit`), pour ne pas submerger l'équipe de revues. Dès qu'une PR est fusionnée ou fermée, il ouvre la suivante.
+
+**Choix** : on garde la limite par défaut. Monter à 10 ou 20 PR ouvertes ferait plus de mises à jour **visibles**, mais pas plus de mises à jour **traitées** : chacune doit être relue et testée (R2). La vraie solution est de **traiter le stock** de PR existantes (partie B), en commençant par celles qui corrigent des vulnérabilités (R3).
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
