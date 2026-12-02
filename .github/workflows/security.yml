@@ -25,3 +25,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: false  # pas besoin du droit d'écrire sur les PR
+          GITLEAKS_VERSION: 8.30.1  # même version qu'en local : mêmes règles, mêmes résultats

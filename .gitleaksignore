@@ -4,3 +4,7 @@
 # STORAGE_SECRET_ACCESS_KEY (app/config.py, import initial du 30/11/2026)
 # Révoquée le 02/12/2026, valeur retirée du code et remplacée par une variable d'environnement
 3882f8d5e6a1e33785a11cb367f520ede142c27e:app/config.py:generic-api-key:10
+
+# STORAGE_ACCESS_KEY_ID (app/config.py, même commit)
+# Détectée par le scan complet en CI (règle aws-access-token), révoquée le 02/12/2026 avec la clé secrète
+3882f8d5e6a1e33785a11cb367f520ede142c27e:app/config.py:aws-access-token:9
