@@ -1015,6 +1015,20 @@ Lancement à la main (*Actions › Sécurité › Run workflow*, déclencheur `w
 
 **Conséquence** : `main` est maintenant **protégée par 7 barrières**. Tant que les 3 jobs sont rouges, **aucune PR ne peut être fusionnée**, même approuvée, même si elle ne touche que la documentation. C'est voulu : la prochaine PR fusionnée sera obligatoirement celle qui corrige les failles (partie C).
 
+**Preuve** : la PR `docs/rapport-etape8`, qui ne modifie **que le rapport**, est approuvée mais **ne peut pas être fusionnée** : les 3 checks rouges portent désormais le badge *Required*, le bouton *Merge pull request* est grisé et GitHub affiche *« Merging is blocked due to failing merge requirements »*.
+
+![PR de documentation bloquée par les checks de sécurité obligatoires](captures/j3-etape8-pr-rapport-bloquee.png)
+
+| | PR #33 (avant de rendre les checks obligatoires) | PR `docs/rapport-etape8` (après) |
+|---|---|---|
+| Bandit, SCA, Image | ❌ rouges | ❌ rouges |
+| Badge *Required* sur ces checks | Non | **Oui** |
+| Approbation | ✅ | ✅ |
+| Bouton *Merge pull request* | Cliquable | **Grisé** |
+| Fusion possible | Oui | **Non** |
+
+Mêmes checks rouges, même approbation : la seule différence est le ruleset. C'est lui qui transforme un rapport d'analyse en **barrière**.
+
 | Avant la partie B | Après la partie B |
 |---|---|
 | Une injection SQL pouvait être fusionnée si le lint et les tests passaient | Bloquée par `Bandit` |
