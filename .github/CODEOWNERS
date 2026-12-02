@@ -1,2 +1,5 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R2 : la revue d'un responsable désigné est exigée avant fusion (Require review from Code Owners)
+
 *                       @Tarmi95 @sulispurz
 /.github/workflows/     @Tarmi95

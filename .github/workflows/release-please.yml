@@ -1,3 +1,7 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R7 : jeton dédié limité au dépôt (Contents + Pull requests), stocké en secret, expiration courte
+#   R2 : la PR de release suit les mêmes règles que les autres (revue + CI obligatoires)
+
 name: Release Please
 
 on:

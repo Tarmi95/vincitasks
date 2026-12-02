@@ -1,3 +1,7 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R3 : détecter les composants vulnérables ou obsolètes (pip, actions, image Docker)
+#   R2 : chaque mise à jour arrive par PR, relue et testée avant fusion (pas de fusion automatique)
+
 # Dependabot propose chaque semaine des PR de mise à jour des dépendances
 version: 2
 updates:

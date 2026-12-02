@@ -1,6 +1,14 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R1 : secrets révoqués sous 24 h ; ils restent dans l'historique (pas de réécriture, voir RAPPORT.md)
+#   R8 : ce fichier est le registre des dérogations, chaque entrée est justifiée et datée
+
 # Secrets révoqués : ils restent dans l'historique Git mais ne sont plus valides.
 # Format : commit:fichier:règle:ligne (champ « Fingerprint » de gitleaks)
 
 # STORAGE_SECRET_ACCESS_KEY (app/config.py, import initial du 30/11/2026)
 # Révoquée le 02/12/2026, valeur retirée du code et remplacée par une variable d'environnement
 3882f8d5e6a1e33785a11cb367f520ede142c27e:app/config.py:generic-api-key:10
+
+# STORAGE_ACCESS_KEY_ID (app/config.py, même commit)
+# Détectée par le scan complet en CI (règle aws-access-token), révoquée le 02/12/2026 avec la clé secrète
+3882f8d5e6a1e33785a11cb367f520ede142c27e:app/config.py:aws-access-token:9

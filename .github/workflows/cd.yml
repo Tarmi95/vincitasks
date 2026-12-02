@@ -1,3 +1,9 @@
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R2 : la production exige l'approbation d'une personne distincte de l'auteur (environnement production)
+#   R5 : image Docker slim, non root (voir Dockerfile), déployée par digest
+#   R7 : permissions minimales par job, actions épinglées par SHA, SECRET_KEY dans les secrets d'environnement
+#   R10 : chaque déploiement laisse une trace (journaux Actions, résumé, historique des environnements)
+
 name: CD
 
 on:
@@ -99,7 +105,7 @@ jobs:
     name: Déploiement production
     needs: [image, deploy-recette]
     runs-on: ubuntu-latest
-    environment: production  # approbation obligatoire
+    environment: production  # approbation obligatoire (R2)
     permissions:
       contents: read
       packages: read
@@ -120,7 +126,7 @@ jobs:
 
       - name: Déployer par digest
         env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}  # secret de l'environnement production (R1, R7)
         run: bash scripts/deploy.sh production "$IMAGE"
 
       - name: Test de fumée
