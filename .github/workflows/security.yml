@@ -1,31 +1,44 @@
 # ============================================================================
-# SÉCURITÉ : DÉTECTION DE SECRETS
-# Cherche des mots de passe, clés et jetons dans le code ET dans tout
-# l'historique Git, avec gitleaks.
+# SÉCURITÉ : 5 ANALYSES EN PARALLÈLE (Jour 3, parties A et B)
+#   secrets : gitleaks   -> mots de passe, clés, jetons dans le code et l'historique
+#   sast    : Semgrep    -> failles dans le code (rapport dans Security > Code scanning)
+#   bandit  : Bandit     -> failles dans le code Python (BLOQUANT dès la sévérité moyenne)
+#   sca     : pip-audit + Trivy -> failles connues (CVE) dans les dépendances
+#   image   : Trivy      -> failles dans l'image Docker + inventaire SBOM conservé 90 jours
 #
 # PSSI VinciTasks (annexe A du TP Jour 3)
 #   R1 : aucun secret dans le code ni l'historique (gitleaks, historique complet avec fetch-depth: 0)
-#   R4 : analyse de sécurité automatisée à chaque modification (push sur main et chaque PR)
-#   R7 : permissions minimales, actions épinglées par SHA, version de gitleaks figée
+#   R3 : aucune vulnérabilité haute ou critique corrigeable dans un composant livré (sca, image)
+#   R4 : analyse de sécurité automatisée à chaque modification, bloquante dès la sévérité moyenne (bandit)
+#   R5 : l'image est analysée (image)
+#   R6 : un SBOM est produit pour chaque exécution et conservé (image)
+#   R7 : permissions minimales par job, actions et outils épinglés (SHA ou version précise)
 #   R8 : les secrets révoqués ignorés sont listés et justifiés dans .gitleaksignore
+#   R10 : SBOM et rapports conservés 90 jours (retention-days: 90)
 # ============================================================================
 
 name: Sécurité
 
 on:
   push:
-    branches: [main]     # après chaque fusion : analyse les nouveaux commits
+    branches: [main]     # après chaque fusion
   pull_request:
-    branches: [main]     # sur chaque PR : analyse les commits de la PR
-  workflow_dispatch:     # lancement manuel (bouton "Run workflow") = scan de TOUT l'historique
+    branches: [main]     # sur chaque PR, avant la fusion
+  schedule:
+    - cron: "0 6 * * 1"  # chaque lundi à 6 h UTC : une faille publiée cette semaine est détectée même sans modification du code
+  workflow_dispatch:     # lancement manuel (bouton "Run workflow")
 
-# Aucun droit par défaut (R7)
+# Aucun droit par défaut : chaque job déclare uniquement ce dont il a besoin (R7)
 permissions: {}
 
 jobs:
+  # --------------------------------------------------------------------------
+  # JOB secrets : gitleaks (partie A)
+  # --------------------------------------------------------------------------
   secrets:
     name: Secrets (gitleaks)   # check obligatoire dans le ruleset de main (R4)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read       # lire le code et l'historique
       pull-requests: read  # lister les commits d'une PR
@@ -41,3 +54,134 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # jeton temporaire fourni par GitHub
           GITLEAKS_ENABLE_COMMENTS: false  # pas besoin du droit d'écrire sur les PR
           GITLEAKS_VERSION: 8.30.1  # même version qu'en local : mêmes règles, mêmes résultats
+
+  # --------------------------------------------------------------------------
+  # JOB sast : Semgrep, analyse statique du code (NON bloquant : rapport)
+  # Les résultats sont envoyés à GitHub (format SARIF) et s'affichent dans
+  # l'onglet Security > Code scanning, avec le fichier et la ligne concernés.
+  # --------------------------------------------------------------------------
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep:1.187.0   # version précise (pas "latest") : résultats reproductibles
+    permissions:
+      contents: read          # lire le code
+      security-events: write  # envoyer le rapport SARIF dans Security > Code scanning
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # p/python : règles pour Python ; p/owasp-top-ten : les 10 failles web les plus courantes
+      # semgrep scan renvoie 0 même s'il trouve des problèmes : le job ne bloque pas
+      - name: Analyse Semgrep
+        run: semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif
+      - name: Envoyer le rapport à GitHub (Code scanning)
+        if: success() || failure()   # même si l'analyse a échoué
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          sarif_file: semgrep.sarif
+
+  # --------------------------------------------------------------------------
+  # JOB bandit : analyse du code Python (BLOQUANT, R4)
+  # --severity-level medium : n'affiche et ne fait échouer que les alertes
+  # moyennes ou hautes (les "low" restent tolérées)
+  # --------------------------------------------------------------------------
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4   # version figée, la même qu'en local
+      - run: bandit -r app wsgi.py --severity-level medium
+
+  # --------------------------------------------------------------------------
+  # JOB sca : failles connues (CVE) dans les dépendances (BLOQUANT, R3)
+  #   pip-audit : base de vulnérabilités Python (PyPI / OSV)
+  #   Trivy fs  : analyse les fichiers du dépôt (requirements.txt...)
+  # --------------------------------------------------------------------------
+  sca:
+    name: SCA (pip-audit + Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+      # Échoue si une dépendance de production a une vulnérabilité connue
+      - name: pip-audit (dépendances de production)
+        run: pip-audit -r requirements.txt
+      # Trivy tourne même si pip-audit a échoué : on veut voir TOUS les problèmes
+      # trivy-action est épinglée sur la v0.35.0, la seule version restée saine lors
+      # de l'attaque de mars 2026 (75 tags sur 76 redirigés vers un logiciel malveillant)
+      - name: Trivy (fichiers du dépôt)
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3            # binaire Trivy figé sur une version sûre (la 0.69.4 était piégée)
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL     # seuil de la PSSI (R3)
+          ignore-unfixed: true        # R3 vise les failles qui ont un correctif
+          exit-code: "1"              # fait échouer le job s'il trouve quelque chose
+
+  # --------------------------------------------------------------------------
+  # JOB image : analyse de l'image Docker + SBOM (BLOQUANT, R5 et R6)
+  # --------------------------------------------------------------------------
+  image:
+    name: Image (Trivy + SBOM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Construit l'image en local sur le runner, sans la publier
+      - name: Construire l'image
+        run: docker build -t vincitasks:scan .
+      # Failles dans l'image : paquets du système (Debian) ET bibliothèques Python
+      - name: Trivy (image)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          scan-type: image
+          image-ref: vincitasks:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # SBOM : la liste de TOUS les composants de l'image, au format standard CycloneDX (R6)
+      # Produit même si l'analyse précédente a échoué : l'inventaire est toujours utile
+      - name: Générer le SBOM (CycloneDX)
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          scan-type: image
+          image-ref: vincitasks:scan
+          format: cyclonedx
+          output: sbom.cdx.json
+      # Conservé 90 jours, téléchargeable dans l'onglet Actions (R6, R10)
+      - name: Archiver le SBOM
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          retention-days: 90
