@@ -604,7 +604,7 @@ La version a été **calculée** à partir des commits et non choisie à la main
 | `.github/workflows/ci.yml` | R2, R4, R7 |
 | `.github/workflows/cd.yml` | R1, R2, R5, R7, R10 |
 | `.github/workflows/rollback.yml` | R1, R2, R7, R10 |
-| `.github/workflows/security.yml` | R1, R4, R7, R8 |
+| `.github/workflows/security.yml` | R1, R3, R4, R5, R6, R7, R8, R10 |
 | `.github/workflows/release-please.yml` | R2, R7 |
 | `.github/dependabot.yml` | R2, R3 |
 | `.github/CODEOWNERS` | R2 |
@@ -874,5 +874,130 @@ Le détail des tâches (*Recent update jobs*) donne la cause : **« Dependabot c
 Ce n'est **pas une erreur de configuration** : par défaut, Dependabot n'ouvre pas plus de **5 PR à la fois par écosystème** (`open-pull-requests-limit`), pour ne pas submerger l'équipe de revues. Dès qu'une PR est fusionnée ou fermée, il ouvre la suivante.
 
 **Choix** : on garde la limite par défaut. Monter à 10 ou 20 PR ouvertes ferait plus de mises à jour **visibles**, mais pas plus de mises à jour **traitées** : chacune doit être relue et testée (R2). La vraie solution est de **traiter le stock** de PR existantes (partie B), en commençant par celles qui corrigent des vulnérabilités (R3).
+
+### Étape 7 · Pipeline de sécurité complet (`security.yml`)
+
+`security.yml` contient maintenant **5 jobs indépendants qui tournent en parallèle** : un échec dans l'un n'empêche pas les autres de s'exécuter. On obtient donc la liste complète des problèmes en un seul passage.
+
+**Déclencheurs**
+
+| Déclencheur | Quand | Pourquoi |
+|---|---|---|
+| `push` sur `main` | Après chaque fusion | Vérifier l'état réel de la branche livrée |
+| `pull_request` vers `main` | À chaque PR | Bloquer un problème **avant** qu'il n'arrive sur `main` (R4) |
+| `schedule` `0 6 * * 1` | Chaque lundi à 6 h UTC | Une CVE peut être publiée sur une dépendance **sans que personne ne touche au code** : l'analyse hebdomadaire la détecte (R3) |
+| `workflow_dispatch` | À la demande | Relancer une analyse à la main (étape 8, audit…) |
+
+**Les 5 jobs**
+
+| Job (nom du check) | Outil (version épinglée) | Ce qu'il analyse | Seuil | Bloquant | Règle PSSI |
+|---|---|---|---|---|---|
+| `Secrets (gitleaks)` | gitleaks 8.30.1 | Secrets dans le code **et tout l'historique** | Tout secret non justifié | ✅ | R1, R4, R8 |
+| `SAST (Semgrep)` | Semgrep 1.187.0 (conteneur) | Code source : règles `p/python` et `p/owasp-top-ten` | — | ❌ rapport SARIF envoyé dans *Security › Code scanning* | R4 |
+| `Bandit` | bandit 1.9.4 | Code Python (`app/`, `wsgi.py`) | Sévérité **moyenne** ou plus | ✅ | R4 |
+| `SCA (pip-audit + Trivy)` | pip-audit 2.10.1 + Trivy 0.69.3 (`fs`) | Dépendances déclarées (`requirements.txt`) et fichiers du dépôt | `HIGH`, `CRITICAL`, avec correctif disponible | ✅ | R3 |
+| `Image (Trivy + SBOM)` | Trivy 0.69.3 (`image`) | Image Docker construite (paquets Debian + paquets Python) ; **SBOM CycloneDX** conservé 90 jours | `HIGH`, `CRITICAL`, avec correctif disponible | ✅ | R5, R6, R10 |
+
+**Choix de conception**
+
+- **Semgrep non bloquant** : c'est demandé par le TP. Semgrep produit davantage de faux positifs ; ses alertes sont triées dans l'onglet *Code scanning* (on peut les marquer « faux positif » ou « utilisé dans les tests »), alors que bandit, plus ciblé, sert de **barrière**.
+- **`ignore-unfixed: true`** : une CVE sans correctif publié ne bloque pas le pipeline, puisque l'équipe ne peut rien y faire (pas de version corrigée à installer). Elle reste visible, mais on évite un pipeline rouge en permanence.
+- **`if: success() || failure()`** sur l'envoi SARIF et sur l'étape Trivy du job SCA : même si l'étape précédente échoue (Semgrep trouve quelque chose, pip-audit trouve une CVE), l'étape suivante s'exécute quand même. On obtient **les deux rapports** au lieu de s'arrêter au premier.
+- **Moindre privilège (R7)** : chaque job n'a que les droits nécessaires. Seul `SAST` reçoit `security-events: write`, pour publier le SARIF ; tous les autres sont en lecture seule.
+- **SBOM** (*Software Bill of Materials*) : la liste exhaustive de tout ce que contient l'image (paquets Debian, bibliothèques Python, versions). Si une faille est publiée dans 6 mois, on saura **immédiatement** si une version livrée est concernée, sans reconstruire l'image (R6).
+
+**Pourquoi Trivy est épinglé sur `v0.35.0` (action) et `v0.69.3` (binaire)**
+
+En **mars 2026**, l'action `aquasecurity/trivy-action` a été victime d'une **attaque de la chaîne d'approvisionnement** : des étiquettes de version existantes ont été déplacées vers du code malveillant. Un workflow qui utilisait `@v0.x` ou `@master` exécutait donc, sans le savoir, un code différent de celui qui avait été relu. C'est exactement le risque que couvre **R7** :
+
+- l'action est épinglée **par SHA** (`57a97c7…`, correspondant à `v0.35.0`, version publiée après l'incident) : un SHA désigne un contenu précis et **ne peut pas être déplacé** ;
+- la version du **binaire** Trivy est fixée explicitement (`version: v0.69.3`), au lieu de laisser l'action télécharger « la dernière ». Le journal le confirme : `found version: 0.69.3`.
+
+Trivy signale dans le journal qu'une version plus récente existe (0.77.0) : on ne la prend **pas automatiquement**. Une montée de version passera par une PR Dependabot relue (R2, R3).
+
+### Étape 8 · Exécution sur le code actuel : le pipeline échoue (attendu)
+
+Résultat sur la PR #33 : **3 checks en échec** (Bandit, SCA, Image), comme le demande le TP. Les checks existants (lint, tests, gitleaks) restent verts.
+
+![Checks de la PR #33 : Bandit, Image et SCA en échec](captures/j3-etape7-checks-pr.png)
+
+#### Bandit : 3 failles dans le code
+
+![Sortie du job Bandit](captures/j3-etape7-bandit.png)
+
+#### pip-audit : dépendances vulnérables
+
+pip-audit annonce 25 lignes, mais chaque identifiant apparaît en double (une fois par source d'avis de sécurité). Après dédoublonnage : **14 vulnérabilités distinctes dans 4 paquets**.
+
+![Sortie de pip-audit](captures/j3-etape7-pip-audit.png)
+
+#### Trivy (image) : une CVE dans un paquet Debian
+
+![Sortie de Trivy sur l'image](captures/j3-etape7-trivy-image.png)
+
+#### Trivy (fs) : aucune vulnérabilité HIGH ou CRITICAL dans le dépôt
+
+![Sortie de Trivy sur les fichiers du dépôt](captures/j3-etape7-trivy-fs.png)
+
+L'étape est **verte** alors que pip-audit, sur le même `requirements.txt`, est rouge. Ce n'est pas une contradiction : Trivy ne retient que les failles `HIGH` et `CRITICAL` avec correctif, et aucune des 14 failles des dépendances n'atteint ce niveau. Le job SCA échoue quand même, à cause de pip-audit : les deux contrôles se complètent (pip-audit = exhaustif, Trivy = filtre par gravité).
+
+#### Semgrep : rapport dans *Security › Code scanning*
+
+Le job `SAST (Semgrep)` est **vert** : c'est normal, il n'est pas bloquant. Ses résultats sont envoyés au format SARIF dans l'onglet *Security › Code scanning*.
+
+Piège rencontré : avec le filtre par défaut `is:open branch:main`, l'onglet affiche *« This branch hasn't been scanned yet »*, car l'analyse a tourné sur la branche de la PR (`refs/pull/33/merge`) et pas encore sur `main`. Avec le filtre **`is:open pr:33`**, les alertes apparaissent :
+
+![Alertes Semgrep dans Security › Code scanning (filtre pr:33)](captures/j3-etape7-semgrep-code-scanning.png)
+
+**6 alertes** : Semgrep retrouve **les 3 failles déjà détectées par bandit** (deux outils indépendants qui convergent, c'est un signal fort), et ajoute **3 avertissements sur `dependabot.yml`** que bandit ne pouvait pas voir, puisqu'il n'analyse que le Python.
+
+L'avertissement `dependabot-missing-cooldown` concerne la **chaîne d'approvisionnement** (R3, R7) : sans option `cooldown`, Dependabot propose une nouvelle version **le jour même de sa publication**. Or une version compromise (comme l'incident trivy-action de mars 2026) est en général détectée et retirée dans les jours qui suivent. Un délai de quelques jours avant de proposer une mise à jour réduit ce risque.
+
+#### Tableau des problèmes détectés
+
+| # | Outil | Règle / CVE | Fichier : ligne | Sévérité | Description | Correction prévue (partie C) |
+|---|---|---|---|---|---|---|
+| 1 | Bandit | **B104** (CWE-605) | `wsgi.py:6` | Moyenne | L'application écoute sur **toutes les interfaces** (`0.0.0.0`), avec en plus `debug=True` (le débogueur Werkzeug permet d'exécuter du code à distance) | Lire l'hôte depuis une variable d'environnement, retirer `debug=True` |
+| 2 | Bandit | **B608** (CWE-89) | `app/routes.py:71` | Moyenne | **Injection SQL** : la saisie `q` est concaténée dans la requête `LIKE` | Requête **paramétrée** (`?`) |
+| 3 | Bandit | **B506** (CWE-20) | `app/routes.py:79` | Moyenne | `yaml.load` avec `yaml.Loader` peut **instancier des objets Python arbitraires** depuis le YAML envoyé (exécution de code) | `yaml.safe_load` |
+| 4 | pip-audit | PYSEC-2026-2151 | `requirements.txt` (flask 3.0.3) | — ¹ | 1 vulnérabilité | flask ≥ **3.1.3** |
+| 5 | pip-audit | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 | `requirements.txt` (werkzeug 3.0.3) | — ¹ | 7 vulnérabilités | werkzeug ≥ **3.1.9** |
+| 6 | pip-audit | PYSEC-2026-1471, -1472, -1475 | `requirements.txt` (jinja2 3.1.4) | — ¹ | 3 vulnérabilités | jinja2 ≥ **3.1.6** |
+| 7 | pip-audit | PYSEC-2026-1872, -1873, -2275 | `requirements.txt` (requests 2.31.0) | — ¹ | 3 vulnérabilités | requests ≥ **2.33.0** |
+| — | Trivy (fs) | — | `requirements.txt` | — | Aucune faille `HIGH`/`CRITICAL` avec correctif : étape verte | — |
+| 8 | Trivy (image) | **CVE-2026-124851** | Image, paquet Debian `libzstd1` 1.5.7+dfsg-1 | **HIGH** | Fuite d'informations par un tampon non initialisé dans zstd | Mettre à jour les paquets de l'image (`1.5.7+dfsg-1+deb13u1`) ou une image de base plus récente |
+| 9 | Semgrep | `python.lang.security.deserialization.avoid-pyyaml-load` | `app/routes.py:79` | Error | Même faille que B506 (bandit) | `yaml.safe_load` |
+| 10 | Semgrep | `python.flask.security.injection.tainted-sql-string` | `app/routes.py:71` | Error | Même faille que B608 : Semgrep suit la donnée de la requête HTTP jusqu'au SQL | Requête paramétrée |
+| 11 | Semgrep | `python.flask.security.audit.app-run-param-config.avoid_app_run_with_bad_host` | `wsgi.py:6` | Warning | Même faille que B104 | Hôte configurable, sans `debug=True` |
+| 12 | Semgrep | `package_managers.dependabot.dependabot-missing-cooldown` (×3) | `.github/dependabot.yml:14, 22, 30` | Warning | Pas de délai avant de proposer une version toute neuve (une par écosystème : pip, github-actions, docker) | Ajouter `cooldown` (ex. `default-days: 7`) |
+
+¹ *pip-audit n'affiche pas de sévérité : il remonte **toutes** les vulnérabilités connues et échoue dès qu'il en trouve une. Trivy, lui, filtre sur `HIGH`/`CRITICAL`. C'est pourquoi les mêmes versions de flask, werkzeug, jinja2 et requests apparaissent en « 0 » dans le scan de l'image : leurs failles sont de sévérité inférieure à `HIGH`. Les deux outils sont complémentaires.*
+
+**Bilan** : 3 failles dans le code (confirmées par bandit **et** Semgrep), 14 vulnérabilités dans 4 dépendances, 1 CVE dans l'image et 3 avertissements de configuration Dependabot. Ces problèmes ne venaient pas d'être introduits : ils étaient déjà là, **le pipeline ne les voyait simplement pas**. C'est précisément le rôle de cette partie.
+
+**Lien avec les PR Dependabot** : la PR Dependabot flask 3.0.3 → 3.1.3 (étape 6) corrige le point 4. Mais Dependabot ne propose pas werkzeug ni jinja2, qui sont des dépendances **indirectes** épinglées à la main dans `requirements.txt` : seul pip-audit les signale. Les traiter fait partie de la partie C.
+
+#### Rendre les nouveaux checks obligatoires
+
+Après la fusion de cette PR, `Bandit`, `SCA (pip-audit + Trivy)` et `Image (Trivy + SBOM)` sont ajoutés aux checks obligatoires du ruleset de `main`, à côté de `Secrets (gitleaks)` (déjà présent depuis la partie A). `SAST (Semgrep)` n'est **pas** rendu obligatoire, car il n'est pas bloquant.
+
+**Ordre volontaire** : rendre ces checks obligatoires **avant** de fusionner la PR aurait bloqué la PR elle-même, et toutes les suivantes, y compris celles qui ne modifient que le rapport. On fusionne d'abord le pipeline, puis on active la barrière. Conséquence assumée : **plus aucune PR ne pourra être fusionnée tant que les failles ne sont pas corrigées** (partie C). C'est le comportement voulu par R4.
+
+### Matrice de conformité (état à la fin de la partie B)
+
+| Réf. | Partie A | Partie B | Ce qui a changé |
+|---|---|---|---|
+| **R1** | ✅ | ✅ | — |
+| **R2** | ✅ | ✅ | — |
+| **R3** | 🟡 | 🟡 **Détecté, pas encore corrigé** | pip-audit et Trivy détectent les vulnérabilités connues à chaque PR **et chaque lundi**, de manière bloquante. Il reste 14 vulnérabilités à corriger → partie C |
+| **R4** | 🟡 | 🟡 **Détecté, pas encore corrigé** | Bandit bloque dès la sévérité moyenne ; Semgrep alimente *Code scanning*. B104, B608 et B506 restent à corriger → partie C |
+| **R5** | 🟡 | 🟡 | L'image est analysée à chaque PR. Reste : 1 CVE `HIGH` à corriger, et faire de cette analyse une condition **dans `cd.yml`**, avant la publication sur GHCR (aujourd'hui, elle tourne dans un workflow séparé) |
+| **R6** | ⏳ | ✅ **Conforme** | SBOM CycloneDX généré à chaque exécution et conservé **90 jours** (artefact `sbom-cyclonedx`) |
+| **R7** | ✅ | ✅ | Trivy épinglé par SHA et version du binaire fixée (incident de mars 2026) |
+| **R8** | ✅ | ✅ | — |
+| **R9** | ⏳ | ⏳ | Jour 4 |
+| **R10** | ✅ | ✅ | Rapports SARIF dans *Code scanning*, SBOM conservé en artefact |
+
+---
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
