@@ -1075,4 +1075,46 @@ Les 3 nouveaux checks ont d'abord été rendus obligatoires **avant** la fusion 
 
 ---
 
+## TP 3C · Remédiation, non-régression et conformité
+
+### Étape 9 · Corriger le code (tests d'abord)
+
+**Méthode suivie** (*test-driven*) : sur la branche `fix/securite`, chaque faille est d'abord **reproduite par un test**. On constate que le test échoue sur l'ancien code, puis on corrige, et on constate qu'il passe. L'historique Git le prouve : les tests ont été commités **seuls**, avant la correction (`238c63c test: tests de non-regression securite (echouent avant correction)`).
+
+Pourquoi cet ordre ? Un test écrit après la correction peut passer « par accident » sans jamais avoir vérifié la faille. Un test qu'on a vu **échouer** prouve qu'il détecte réellement le problème. Ensuite, si quelqu'un réintroduit la faille, le test redevient rouge et la CI bloque la PR (`Tests` est un check obligatoire) : c'est la **non-régression**.
+
+**Les tests ajoutés** (`tests/test_security.py`)
+
+| Faille (partie B) | Test | Vérification | Avant correction |
+|---|---|---|---|
+| Injection SQL<br>B608 · `routes.py:71` | `test_recherche_injection_sql_ne_renvoie_rien` | `?q=' OR '1'='1` ne renvoie **aucune** tâche | ❌ renvoie **toutes** les tâches |
+| | `test_recherche_avec_apostrophe_fonctionne` | Chercher `l'API` fonctionne | ❌ erreur SQL (`near "API": syntax error`) → 500 |
+| YAML dangereux<br>B506 · `routes.py:79` | `test_import_yaml_refuse_objet_python` | `!!python/object/apply:os.system` → **400** | ❌ 201, et **la commande est exécutée** |
+| | `test_import_yaml_refuse_document_qui_n_est_pas_une_liste` | Un document qui n'est pas une liste → 400 | ❌ 201 |
+| | `test_import_yaml_valide_fonctionne_toujours` | Un import normal fonctionne toujours | ✅ (garde-fou : la correction ne doit rien casser) |
+| Serveur de dev exposé<br>B104 · `wsgi.py:6` | `test_serveur_dev_sans_debug` | Pas de `debug=True` dans `app.run` | ❌ |
+| | `test_serveur_dev_pas_sur_toutes_les_interfaces` | Pas d'écoute sur `0.0.0.0` | ❌ |
+
+Les deux tests sur `wsgi.py` **analysent le code sans le lancer** (module `ast` de Python) : démarrer un serveur dans un test serait lent et fragile.
+
+#### Résultat avant correction : 6 échecs, 1 succès
+
+![pytest avant correction : 6 FAILED, 1 PASSED](captures/j3-etape9-tests-rouge.png)
+
+**Observation importante** : dans la section *Captured stdout* du test YAML apparaît le texte `vincitasks-test-securite`. Il a été affiché par la commande `echo` contenue dans le document YAML : **le serveur a réellement exécuté une commande système envoyée par le client**. La charge utile du test est volontairement inoffensive, mais un attaquant aurait pu envoyer n'importe quelle commande (lire `SECRET_KEY`, installer une porte dérobée…). La faille B506 n'était pas théorique.
+
+#### Les corrections
+
+| Faille | Avant | Après | Pourquoi c'est sûr |
+|---|---|---|---|
+| **Injection SQL** (B608) | `"... LIKE '%" + q + "%'"` : la saisie est **collée** dans le SQL | `execute("... LIKE ?", (f"%{q}%",))` : **requête paramétrée** | SQLite reçoit la saisie comme une **valeur**, jamais comme du code SQL. `' OR '1'='1` est cherché comme du texte : aucun titre ne le contient |
+| **YAML dangereux** (B506) | `yaml.load(..., Loader=yaml.Loader)` | `yaml.safe_load(...)` + refus (400) si erreur ou si ce n'est pas une liste | `safe_load` ne crée que des types simples (texte, nombres, listes). Une balise `!!python/...` lève une erreur au lieu d'exécuter du code. Le contrôle du type rejette aussi les documents inattendus |
+| **Serveur exposé** (B104) | `app.run(host="0.0.0.0", port=8000, debug=True)` | `app.run(host=os.environ.get("VINCITASKS_HOST", "127.0.0.1"), port=8000)` | Par défaut, écoute **seulement en local**. Plus de mode debug, dont la console web permet d'exécuter du code Python à distance |
+
+**Remarque sur `0.0.0.0`** : le `Dockerfile` lance toujours `gunicorn -b 0.0.0.0:8000`, et c'est normal. Dans un conteneur, écouter sur toutes les interfaces est **nécessaire** pour que le port publié (`-p 8000:8000`) fonctionne, et l'isolation est assurée par Docker. La faille concernait le **serveur de développement** Flask, lancé directement sur le poste du développeur, et en mode debug.
+
+#### Résultat après correction
+
+> ⏳ *Capture à ajouter : pytest après correction (tous les tests verts).*
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
