@@ -36,19 +36,26 @@ concurrency:
 jobs:
   zap:
     name: DAST (OWASP ZAP baseline)
-    # Ne tourne que si le CD a RÉUSSI (on ne scanne pas une version non déployée),
+    # Ne tourne que si le CD a RÉUSSI (on ne scanne pas une version non déployée)
+    # ET s'il a été lancé par un push (main ou tag de version, jamais une PR),
     # ou si on le lance à la main
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read     # lire le code pour construire l'image, rien d'autre
     steps:
-      # On scanne EXACTEMENT le commit qui vient d'être déployé par le CD
-      # (head_sha du run CD), ou le commit courant en lancement manuel
+      # Code de la branche principale (code relu et fusionné).
+      # On ne fait PAS de checkout de github.event.workflow_run.head_sha :
+      # un workflow_run tourne avec les droits du dépôt, et récupérer le code
+      # désigné par le run déclencheur est un schéma d'attaque connu
+      # (« pwn request ») si ce run venait d'une PR non fiable.
+      # Alerte Code scanning (Semgrep) corrigée sur la PR #38.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       # Recette simulée : on construit l'image et on lance l'application sur le runner
