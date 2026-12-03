@@ -81,9 +81,13 @@ jobs:
       # --network host : le conteneur ZAP joint l'application sur localhost:8000
       # chmod a+w : ZAP tourne avec un utilisateur non root et doit écrire ses rapports
       - name: Scan OWASP ZAP baseline
+        env:
+          # Image ZAP épinglée par digest (R7) : le tag "stable" est déplaçable,
+          # comme un tag d'action. Digest relevé lors du premier scan (DAST #2).
+          ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
         run: |
           chmod a+w "$PWD"
-          docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" "$ZAP_IMAGE" \
             zap-baseline.py -t http://localhost:8000/tasks -c zap-rules.tsv \
             -r zap-rapport.html -J zap-rapport.json -I
 
