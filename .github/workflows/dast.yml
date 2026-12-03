@@ -1,0 +1,97 @@
+# ============================================================================
+# DAST : TEST DE SÉCURITÉ DYNAMIQUE AVEC OWASP ZAP (Jour 4, étape 1)
+# Contrairement au SAST (Jour 3), qui LIT le code, le DAST ATTAQUE l'application
+# en fonctionnement, comme le ferait un pirate : il envoie des requêtes HTTP
+# et analyse les réponses (en-têtes manquants, fuites d'informations...).
+#
+# Quand : juste APRÈS le workflow CD (donc après le déploiement en recette),
+#         et à la demande (bouton "Run workflow").
+# Recette simulée : comme au Jour 2, l'application est lancée sur le runner.
+#
+# PSSI VinciTasks (annexe A du TP Jour 3)
+#   R9  : tests de sécurité dynamiques en recette avant la production
+#   R7  : permissions minimales, actions épinglées par SHA, persist-credentials: false
+#   R8  : les règles ignorées sont justifiées dans zap-rules.tsv (relu en PR)
+#   R10 : rapports ZAP (HTML et JSON) conservés comme preuve (artefact)
+# ============================================================================
+
+name: DAST
+
+on:
+  # Se déclenche quand le workflow "CD" se termine (réussi ou non :
+  # la condition du job ci-dessous ne garde que les CD réussis)
+  workflow_run:
+    workflows: [CD]
+    types: [completed]
+  workflow_dispatch:     # lancement manuel (bouton "Run workflow")
+
+# Aucun droit par défaut (R7)
+permissions: {}
+
+# Un seul scan à la fois : un nouveau scan annule celui qui est en cours
+concurrency:
+  group: dast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zap:
+    name: DAST (OWASP ZAP baseline)
+    # Ne tourne que si le CD a RÉUSSI (on ne scanne pas une version non déployée),
+    # ou si on le lance à la main
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read     # lire le code pour construire l'image, rien d'autre
+    steps:
+      # On scanne EXACTEMENT le commit qui vient d'être déployé par le CD
+      # (head_sha du run CD), ou le commit courant en lancement manuel
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      # Recette simulée : on construit l'image et on lance l'application sur le runner
+      - name: Construire et démarrer l'application (recette simulée)
+        run: |
+          docker build --build-arg APP_VERSION=dast -t vincitasks:dast .
+          docker run -d --name vincitasks-dast -p 8000:8000 vincitasks:dast
+
+      # Attendre que l'application réponde (même test de fumée qu'au Jour 2)
+      - name: Attendre que l'application réponde
+        run: bash scripts/smoke-test.sh dast
+
+      # Une tâche existe : ZAP a de vraies données à explorer sur /tasks
+      - name: Créer une tâche de test
+        run: |
+          curl -fsS -X POST http://localhost:8000/tasks \
+            -H "Content-Type: application/json" \
+            -d '{"title": "Tâche de test DAST"}'
+
+      # Scan "baseline" : passif, non destructif (ZAP explore et observe les réponses)
+      # -c zap-rules.tsv : décision FAIL / WARN / IGNORE pour chaque règle
+      # -I : les WARN ne font pas échouer le job ; seules les règles FAIL bloquent
+      # --network host : le conteneur ZAP joint l'application sur localhost:8000
+      # chmod a+w : ZAP tourne avec un utilisateur non root et doit écrire ses rapports
+      - name: Scan OWASP ZAP baseline
+        run: |
+          chmod a+w "$PWD"
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:8000/tasks -c zap-rules.tsv \
+            -r zap-rapport.html -J zap-rapport.json -I
+
+      # Les rapports sont archivés MÊME si le scan échoue (c'est là qu'on en a le plus besoin)
+      - name: Archiver les rapports ZAP
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zap-rapport
+          path: |
+            zap-rapport.html
+            zap-rapport.json
+          retention-days: 90   # R10 : preuve conservée 90 jours
+
+      # Journaux de l'application en cas de problème (aide au diagnostic)
+      - name: Journaux de l'application
+        if: failure()
+        run: docker logs vincitasks-dast || true
