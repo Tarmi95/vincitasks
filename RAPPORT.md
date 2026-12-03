@@ -1247,3 +1247,107 @@ R6 passe de ✅ à 🟡 entre les parties B et C : ce n'est pas une régression 
 **Mise à jour de la traçabilité** : `security.yml` référence R1, R3, R4, R5, R6, R7, R8, R10 ; `.trivyignore` référence R3 et R8 ; `dependabot.yml` référence R2, R3 et R7 ; `tests/test_security.py` et `app/routes.py` appliquent R4.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+### Étape 1 · DAST avec OWASP ZAP
+
+**Ce qui a été mis en place** (`.github/workflows/dast.yml`)
+
+| Élément | Choix | Pourquoi |
+|---|---|---|
+| Déclencheur | `workflow_run` sur le workflow **CD** (`types: [completed]`) et `workflow_dispatch` | Le scan a lieu **après** le déploiement en recette, et peut être relancé à la main |
+| Condition | Seulement si le CD a **réussi** et a été lancé par un **push** (`main` ou tag) | On ne scanne pas une version qui n'a pas été déployée ; jamais déclenché par une PR |
+| Cible | Application construite et lancée sur le runner (recette simulée, comme au Jour 2), avec une tâche créée pour que `/tasks` renvoie des données | ZAP doit explorer une application **qui fonctionne** |
+| Scan | `zap-baseline.py` : scan **passif**, non destructif | Adapté à une recette partagée : on observe, on n'attaque pas |
+| Règles | `-c zap-rules.tsv` (FAIL bloque, WARN informe, IGNORE justifié) et `-I` (les WARN ne cassent pas le job) | Le seuil de blocage est **notre** décision, alignée sur la PSSI |
+| Preuve | Rapports `zap-rapport.html` et `zap-rapport.json` archivés en artefact, `if: always()`, 90 jours | On garde le rapport **surtout** quand le scan échoue (R10) |
+| Durcissement | `permissions: {}` puis `contents: read` ; checkout épinglé par SHA ; **image ZAP épinglée par digest** (`stable@sha256:d0fa70b1…`) | R7 : le tag `stable` est déplaçable, comme un tag d'action |
+
+**Une alerte de sécurité sur le workflow lui-même (PR #38).** À l'ouverture de la PR, *Code scanning* (Semgrep, Jour 3) a commenté `dast.yml` : la première version récupérait le code désigné par le run déclencheur (`ref: github.event.workflow_run.head_sha`). Or un `workflow_run` s'exécute **avec les droits du dépôt** : si le run déclencheur venait d'une PR malveillante, on exécuterait son code avec ces droits (schéma d'attaque connu sous le nom de *pwn request*). Correction : pas de `ref` (on scanne `main`, déjà relu), et condition `workflow_run.event == 'push'`. La fusion était bloquée tant que la conversation n'était pas résolue (règle *Require conversation resolution* du Jour 1). **Le pipeline de sécurité du Jour 3 a trouvé une faille dans le nouveau workflow du Jour 4, avant sa fusion.**
+
+**Premier scan (DAST #2) : échec attendu**
+
+![Run DAST #2 en échec](captures/j4-etape1-dast-echec.png)
+
+![Journal ZAP : 1 FAIL, 3 WARN, 1 IGNORE, 63 PASS](captures/j4-etape1-zap-echec-journal.png)
+
+![Rapport ZAP archivé en artefact](captures/j4-etape1-dast-artefact.png)
+
+**Décision pour chaque alerte** (fichier `zap-rules.tsv`, relu en PR)
+
+| Règle ZAP | Alerte | Gravité ZAP | URL concernées | Décision | Justification (lien PSSI) |
+|---|---|---|---|---|---|
+| **10021** | X-Content-Type-Options manquant | Low | `/tasks` (200) | **FAIL** | Sans `nosniff`, un navigateur peut interpréter une réponse comme un autre type de contenu (script, HTML). Correctif trivial et global : bloquant (R9) |
+| **10038** | Content-Security-Policy absente | **Medium** | `/`, `/sitemap.xml` (404) | WARN → **FAIL** | L'API ne renvoie que du JSON : `default-src 'none'` ne casse rien. Passée en FAIL **une fois corrigée**, pour empêcher la régression |
+| **10063** | Permissions-Policy absente | Low | Pages 404 | **WARN** | Cet en-tête limite caméra, micro, géolocalisation **d'une page web**. L'API n'en sert aucune : risque faible, laissé visible |
+| **90004** | Cross-Origin-Resource-Policy absent | Low | `/tasks` | **WARN** | La bonne valeur dépend de qui consommera l'API (un futur front sur un autre domaine ?) : décision d'architecture, à prendre avec l'équipe |
+| **10049** | Contenu stockable en cache | Informational | Toutes | **IGNORE** | Alerte informative. Le risque réel (des tâches lues depuis un cache partagé) est traité par `Cache-Control: no-store`, **testé** |
+
+**Le seuil de blocage n'est pas la gravité affichée par l'outil.** 10021 est classée *Low* par ZAP, mais on la bloque : le correctif est trivial et s'applique partout. 90004, également *Low*, reste en WARN, car la corriger demande une décision d'architecture. Une porte qui bloquerait tout serait contournée ; une porte qui ne bloque rien serait décorative.
+
+**Remarque sur l'avertissement « spider error … / status code 404 »** : l'API n'a pas de page d'accueil (`/` répond 404). Ce n'est pas un défaut : ZAP part de `/tasks`, l'URL ciblée.
+
+### Étape 2 · Corriger et protéger
+
+**Correction** (`app/__init__.py`) : une fonction `@app.after_request` ajoute les en-têtes à **toutes** les réponses, y compris les erreurs 400 et 404 (ZAP les avait relevés sur les pages 404).
+
+| En-tête | Valeur | Rôle |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | Le navigateur respecte le type déclaré (JSON), sans le « deviner » |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` | Aucune ressource ne peut être chargée, et l'API ne peut pas être affichée dans un cadre (*clickjacking*) |
+| `Cache-Control` | `no-store` | Les tâches ne sont jamais conservées dans un cache (navigateur, proxy d'entreprise) |
+
+**Test de non-régression** (`tests/test_en_tetes.py`) : il vérifie les trois en-têtes sur **9 routes**, dont les codes 200, 201, 400 et 404, et les URL vues par ZAP (`/`, `/robots.txt`). Sur l'ancien code : 9 échecs. Après correction : les 28 tests passent.
+
+**Pourquoi un test en plus du DAST** : le DAST ne tourne qu'**après le déploiement**. Le test, lui, tourne dans la CI, **à chaque PR**, en quelques secondes : si quelqu'un retire un en-tête, la PR est bloquée avant même d'être fusionnée (*shift left*). Le DAST reste le contrôle de bout en bout, le test est le contrôle rapide.
+
+**Nouveau scan : il passe (DAST #5).** Après la fusion de la PR #39, le CD a déployé la version corrigée ; dès sa fin, le DAST s'est lancé **tout seul** (*Triggered via workflow run*, `on: workflow_run`) : la chaîne « déploiement en recette, puis test dynamique » fonctionne sans intervention.
+
+![DAST #5 vert, déclenché automatiquement après le CD](captures/j4-etape2-dast-vert-workflow-run.png)
+
+| | DAST #2 (avant) | DAST #5 (après) |
+|---|---|---|
+| Déclenchement | Manuel (`workflow_dispatch`) | **Automatique après le CD** (`workflow_run`) |
+| FAIL | **1** (10021) | **0** |
+| PASS | 63 | **64** (10038, CSP, désormais conforme) |
+| Résultat du job | ❌ | ✅ |
+
+### Étape 3 · IAST pédagogique
+
+**Comment `tests/test_iast.py` détecte une injection** (5 lignes) :
+1. **Puits instrumenté** : pendant les tests, `get_db()` est remplacé par une sonde qui enveloppe la connexion SQLite et intercepte chaque appel à `execute()`.
+2. **Marqueur** : les requêtes de test envoient une valeur reconnaissable, `ZZTAINTZZ`, dans le titre, la recherche et l'import.
+3. **Flux** : si le marqueur apparaît **dans le texte SQL** lui-même, la donnée utilisateur a atteint la requête sans paramétrage : injection possible.
+4. S'il n'apparaît que dans les **paramètres liés** (`?`), il est traité comme une valeur : pas d'alerte.
+5. C'est le principe de l'IAST : observer **de l'intérieur**, pendant l'exécution, le chemin entre l'entrée et le point sensible.
+
+**Preuve : échec sur le code de départ** (commit `3882f8d`, copie temporaire créée avec `git worktree`) :
+
+![test_iast.py sur le code de départ : 1 failed, 2 passed](captures/j4-etape3-iast-echec-code-depart.png)
+
+La sonde a capturé la requête `SELECT * FROM tasks WHERE title LIKE '%ZZTAINTZZ%'` : le marqueur est **dans** le SQL. C'est exactement la faille B608 corrigée au Jour 3.
+
+**Preuve : succès sur le code corrigé du Jour 3** :
+
+![test_iast.py sur le code corrigé : 3 passed](captures/j4-etape3-iast-succes-code-corrige.png)
+
+| Route testée | Code de départ | Code corrigé (Jour 3) |
+|---|---|---|
+| `POST /tasks` | ✅ (requête déjà paramétrée) | ✅ |
+| `GET /tasks/search?q=…` | ❌ **marqueur dans le SQL** | ✅ requête paramétrée |
+| `POST /tasks/import` | ✅ | ✅ |
+
+**Ce que ce test ne peut pas détecter, et pourquoi**
+
+| Faille ou risque | Pourquoi l'IAST est aveugle |
+|---|---|
+| **Désérialisation YAML** (`yaml.load`, B506) | Le seul puits instrumenté est `execute()`. Sur le code de départ, l'import passe le test alors que `yaml.load` exécutait du code : la faille est **avant** la base de données |
+| `debug=True` et écoute sur `0.0.0.0` (B104) | C'est de la **configuration** de démarrage, pas un flux de données : rien ne passe par `execute()` |
+| En-têtes de sécurité manquants | Ils concernent la réponse HTTP : c'est le domaine du DAST (étape 1) |
+| Dépendances vulnérables, secrets, CVE de l'image | Ce n'est pas du flux applicatif : domaine du SCA, de gitleaks, de Trivy (Jour 3) |
+| Routes **non exercées** par les tests | L'IAST ne voit que le code exécuté : sa couverture est celle des tests. Une nouvelle route sans test n'est pas observée |
+| Marqueur **transformé** (mis en minuscules, encodé, tronqué) | La sonde cherche le texte exact `ZZTAINTZZ` : une donnée modifiée en chemin passe inaperçue, alors qu'elle peut rester dangereuse |
+| Injection **de second ordre** | Une valeur stockée proprement, puis relue et concaténée plus tard dans une autre requête, n'est pas couverte par ces 3 scénarios |
+| **Absence de contrôle d'accès** | Tout le monde peut lire et modifier toutes les tâches : c'est un défaut de conception, pas un flux vers un puits |
+
+**Bilan** : l'IAST est précis (peu de faux positifs, il montre la requête fautive), mais il ne voit **qu'un type de faille, sur le code exécuté par les tests**. Il complète le SAST (qui lit tout le code) et le DAST (qui voit l'application de l'extérieur), il ne les remplace pas.
+

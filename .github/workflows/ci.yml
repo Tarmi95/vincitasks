@@ -15,6 +15,13 @@ name: CI
 on:
   push:
     branches: [main]   # après chaque fusion dans main
+    # Optimisation Jour 4 (étape 4) : une fusion qui ne touche que la documentation
+    # (rapport, README, captures) ne relance pas ce workflow sur main.
+    # Volontairement PAS sur pull_request : les checks obligatoires doivent toujours
+    # tourner sur une PR, sinon une PR de doc resterait bloquée pour toujours.
+    paths-ignore:
+      - "**.md"
+      - "captures/**"
   pull_request:
     branches: [main]   # sur chaque PR qui vise main (avant la fusion)
 
@@ -34,6 +41,7 @@ jobs:
   lint:
     name: Lint (ruff)          # nom affiché sur la PR et utilisé dans le ruleset
     runs-on: ubuntu-latest     # machine Linux prêtée par GitHub (le "runner")
+    timeout-minutes: 5         # Jour 4 : un job bloqué est coupé au lieu de consommer 6 h
     permissions:
       contents: read           # le job peut seulement LIRE le code
     steps:
@@ -58,6 +66,7 @@ jobs:
     name: Tests (Python ${{ matrix.python-version }})
     needs: lint                # ne démarre que si le lint est vert (échouer vite)
     runs-on: ubuntu-latest
+    timeout-minutes: 10        # Jour 4 : limite de durée (6 h par défaut sinon)
     permissions:
       contents: read
     strategy:

@@ -18,6 +18,14 @@ name: CD
 on:
   push:
     branches: [main]
+    # Optimisation Jour 4 (étape 4) : une fusion qui ne touche que la documentation
+    # (rapport, README, captures) ne relance pas le CD (ni le DAST qui le suit) : pas de
+    # déploiement ni d'approbation de production pour une simple correction du rapport sur main.
+    # Volontairement PAS sur pull_request : les checks obligatoires doivent toujours
+    # tourner sur une PR, sinon une PR de doc resterait bloquée pour toujours.
+    paths-ignore:
+      - "**.md"
+      - "captures/**"
     tags: ["v*.*.*"]   # ex. v1.2.0 (créé à la main ou par release-please)
 
 # Aucun droit par défaut : chaque job déclare uniquement ce dont il a besoin
@@ -36,6 +44,7 @@ jobs:
   image:
     name: Image Docker
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # Jour 4 : limite de durée (l'attente d'approbation n'est pas comptée)
     permissions:
       contents: read   # lire le code
       packages: write  # pousser l'image sur ghcr.io
@@ -103,6 +112,7 @@ jobs:
     name: Déploiement recette
     needs: image                 # attend que l'image soit publiée
     runs-on: ubuntu-latest
+    timeout-minutes: 10   # Jour 4 : limite de durée (l'attente d'approbation n'est pas comptée)
     environment: recette         # environnement GitHub sans règle de protection
     permissions:
       contents: read  # récupérer les scripts
@@ -137,6 +147,7 @@ jobs:
     name: Déploiement production
     needs: [image, deploy-recette]   # seulement si la recette a réussi
     runs-on: ubuntu-latest
+    timeout-minutes: 10   # Jour 4 : limite de durée (l'attente d'approbation n'est pas comptée)
     environment: production  # approbation obligatoire (R2)
     permissions:
       contents: read
@@ -192,6 +203,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: deploy-production
     runs-on: ubuntu-latest
+    timeout-minutes: 5   # Jour 4 : limite de durée (l'attente d'approbation n'est pas comptée)
     permissions:
       contents: write  # créer la release
     steps:
