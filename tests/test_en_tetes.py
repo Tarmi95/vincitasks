@@ -9,7 +9,7 @@ import pytest
 
 EN_TETES_ATTENDUS = {
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
     "Cache-Control": "no-store",
 }
 

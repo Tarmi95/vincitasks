@@ -12,11 +12,13 @@ from app.routes import bp
 #   Content-Security-Policy: l'API ne renvoie que du JSON : aucune ressource
 #                            (script, image, cadre...) ne doit être chargée
 #                            (ZAP 10038, règle FAIL)
+#                            form-action 'none' : directive SANS repli sur default-src,
+#                            à donner explicitement (ZAP 10055, règle FAIL)
 #   Cache-Control          : les tâches ne sont jamais stockées dans un cache
 #                            (navigateur, proxy) où un autre utilisateur les lirait
 EN_TETES_SECURITE = {
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
     "Cache-Control": "no-store",
 }
 

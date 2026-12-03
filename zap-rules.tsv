@@ -3,6 +3,7 @@
 # Toute modification de ce fichier passe par une PR relue (R2, R8).
 10021	FAIL	(X-Content-Type-Options manquant) Sans nosniff, un navigateur peut interpréter une réponse JSON comme du HTML ou du script. Correctif trivial et global : bloquant (R9).
 10038	FAIL	(Content-Security-Policy absente) API JSON : aucune ressource à charger, default-src 'none' ne casse rien. Passée de WARN à FAIL une fois corrigée, pour empêcher la régression (R9).
+10055	FAIL	(CSP : directive sans repli) form-action ne se replie pas sur default-src : à définir explicitement. Apparue après l'ajout de la CSP, corrigée par form-action 'none', puis verrouillée en FAIL (R9).
 10063	WARN	(Permissions-Policy absente) Sert à couper caméra, micro, géolocalisation dans une page web. L'API ne sert aucune page : risque faible, laissé visible.
 90004	WARN	(Cross-Origin-Resource-Policy absent) Dépend de qui consommera l'API (futur front sur un autre domaine ?). Décision d'architecture à prendre avec l'équipe : visible, non bloquant.
 10049	IGNORE	(Contenu stockable en cache) Alerte informative. Le risque réel (données en cache) est traité par Cache-Control: no-store, testé dans tests/test_en_tetes.py.
